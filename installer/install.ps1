@@ -149,7 +149,8 @@ if (-not $installed) {
 Write-Host ""
 Write-Host "==========================================================" -ForegroundColor Green
 Write-Host "  安装完成！固定菜单入口：" -ForegroundColor Green
-Write-Host "  增效工具（插件） -> $pluginName -> 星点柔焦 · 预览与调整" -ForegroundColor White
+$cmdLabel = $manifest.entrypoints[0].label.default
+Write-Host "  增效工具（插件） -> $pluginName -> $cmdLabel" -ForegroundColor White
 Write-Host "==========================================================" -ForegroundColor Green
 
 $running = Get-Process -Name "Photoshop" -ErrorAction SilentlyContinue

@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.3.1 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.4.0 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -216,19 +216,25 @@ const StarSoft = (()=>{
  function resolvePreset(name,starsOrField){
    const base=Object.assign({},PRESETS[name]||PRESETS.auto);
    if(name==='off')return base;
-   let vals=[];
+   let vals=[],allVals=[];
    if(Array.isArray(starsOrField)){
+     const hasSel=starsOrField.some(s=>s.sel!==undefined&&s.sel<.99);
      for(const s of starsOrField){
        if((s.ha||0)>=.65)continue;
-       vals.push(Math.max(0,(s.bg||0)-base.gradSub*(s.bgGrad||0)));
+       const v=Math.max(0,(s.bg||0)-base.gradSub*(s.bgGrad||0));
+       allVals.push(v);
+       if(!hasSel||(s.sel===undefined?1:s.sel)>=.5)vals.push(v);
      }
    }else if(starsOrField&&starsOrField.lum){
-     const {lum,ha,grad}=starsOrField;
+     const {lum,ha,grad,sel}=starsOrField;
      for(let i=0;i<lum.length;i++){
        if(ha[i]>=.65)continue;
-       vals.push(Math.max(0,lum[i]-base.gradSub*grad[i]));
+       const v=Math.max(0,lum[i]-base.gradSub*grad[i]);
+       allVals.push(v);
+       if(!sel||sel[i]>=.5)vals.push(v);
      }
    }
+   if(vals.length<16&&allVals.length>vals.length)vals=allVals;
    if(!vals.length)return Object.assign({},PRESETS.off);
    vals.sort((a,b)=>a-b);
    const q=p=>vals[Math.min(vals.length-1,Math.floor(p*vals.length))];
@@ -545,6 +551,106 @@ const StarSoft = (()=>{
    }
    return {rgb,touched}
  }
+  // ---------- Step 2 · Bright-star boost: graded 16-bit soft point mask + blend simulation ----------
+  const BLEND_KEYS=['screen','dodge','linearDodge','lighten','lighterColor'];
+  function blendPx(b,s,mode){
+    if(mode==='dodge')return s>=1?(b>0?1:0):Math.min(1,b/(1-s));
+    if(mode==='linearDodge')return Math.min(1,b+s);
+    if(mode==='lighten')return Math.max(b,s);
+    return 1-(1-b)*(1-s);
+  }
+  const scoreOf=s=>s.scoreEff===undefined?s.score:s.scoreEff;
+  // Build per-star brush items: continuous magnitude weight, radius-adaptive feather, faint-neighbor notches.
+  function prepareBoost(chosen,all,opt={}){
+    if(!chosen||!chosen.length)return [];
+    const feather=opt.feather===undefined?2.4:Math.max(.8,Math.min(6,opt.feather));
+    const grad=opt.gradient===undefined?.6:clip(opt.gradient);
+    const gamma=.45+1.8*grad;
+    const avoid=opt.avoid!==false;
+    const thr=Math.max(.5,opt.threshold===undefined?2.5:opt.threshold);
+    const sc=chosen.map(scoreOf).sort((a,b)=>a-b);
+    const top=Math.max(thr*1.25,sc[Math.min(sc.length-1,Math.floor(.98*sc.length))]);
+    const lt=Math.log(thr),lr=Math.max(.05,Math.log(top)-lt);
+    const cell=64,grid=new Map();
+    if(avoid&&all){
+      const taken=new Set(chosen.map(s=>Math.round(s.x)+','+Math.round(s.y)));
+      for(const n of all){
+        if(taken.has(Math.round(n.x)+','+Math.round(n.y)))continue;
+        const k=Math.floor(n.x/cell)+','+Math.floor(n.y/cell);
+        if(!grid.has(k))grid.set(k,[]);
+        grid.get(k).push(n);
+      }
+    }
+    return chosen.map(s=>{
+      const score=scoreOf(s);
+      const rel=clip((Math.log(Math.max(score,thr))-lt)/lr);
+      const weight=.10+.90*Math.pow(rel,gamma);
+      const R=Math.max(4,feather*s.r*(.75+.5*rel));
+      const core=Math.min(.6*R,Math.max(.9*s.r,.22*R));
+      const notches=[];
+      if(avoid){
+        const c0=Math.floor((s.x-R-40)/cell),c1=Math.floor((s.x+R+40)/cell);
+        const d0=Math.floor((s.y-R-40)/cell),d1=Math.floor((s.y+R+40)/cell);
+        for(let v=d0;v<=d1;v++)for(let u=c0;u<=c1;u++){
+          for(const n of grid.get(u+','+v)||[]){
+            const d=Math.hypot(n.x-s.x,n.y-s.y);
+            if(d<=Math.max(core+n.r,1.35*(s.r+n.r))||d>=R+2*n.r||n.score>=s.score)continue;
+            notches.push({x:n.x,y:n.y,r0:.7*n.r,r1:1.9*n.r});
+          }
+        }
+      }
+      return {x:s.x,y:s.y,r:s.r,R,core,weight,notches};
+    });
+  }
+  function renderBoostMaskF(items,box){
+    const out=new Float32Array(box.w*box.h);
+    for(const it of items){
+      const u=it.x-box.x,v=it.y-box.y,R=it.R,span=Math.max(.5,R-it.core);
+      if(u+R<0||v+R<0||u-R>=box.w||v-R>=box.h)continue;
+      const ns=it.notches.map(n=>({x:n.x-box.x,y:n.y-box.y,r0:n.r0,r1:n.r1}));
+      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(box.h-1,Math.floor(v+R));j++){
+        for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(box.w-1,Math.floor(u+R));i++){
+          const d=Math.hypot(i-u,j-v);
+          if(d>=R)continue;
+          let t=1;
+          if(d>it.core){const q=(d-it.core)/span;t=Math.exp(-3.2*q*q)*(1-q*q);}
+          let val=it.weight*t;
+          for(const n of ns){const dn=Math.hypot(i-n.x,j-n.y);if(dn<n.r1)val*=smooth(n.r0,n.r1,dn);}
+          const p=j*box.w+i;
+          if(val>out[p])out[p]=val;
+        }
+      }
+    }
+    return out;
+  }
+  function renderBoostMaskTile(items,box,bitDepth=16){
+    const f=renderBoostMaskF(items,box);
+    const scale=bitDepth===16?65535:255;
+    const out=bitDepth===16?new Uint16Array(f.length):new Uint8Array(f.length);
+    for(let i=0;i<f.length;i++)out[i]=Math.round(scale*clip(f[i]));
+    return out;
+  }
+  // Simulate PS pass-through group: N star copies (blend mode) over composite, mixed by group mask * opacity.
+  function compositeBoost(comp,star,maskF,mode='screen',layers=3,opacity=1){
+    const out=new Uint16Array(comp.length);
+    const n=Math.max(1,Math.min(5,Math.round(layers)));
+    const lum=(r,g,b)=>.3*r+.59*g+.11*b;
+    for(let p=0,j=0;p<maskF.length;p++,j+=3){
+      const m=clip(maskF[p]*opacity);
+      if(m<=0){out[j]=comp[j];out[j+1]=comp[j+1];out[j+2]=comp[j+2];continue;}
+      let r=comp[j]/65535,g=comp[j+1]/65535,b=comp[j+2]/65535;
+      const sr=star[j]/65535,sg=star[j+1]/65535,sb=star[j+2]/65535;
+      for(let k=0;k<n;k++){
+        if(mode==='lighterColor'){if(lum(sr,sg,sb)>lum(r,g,b)){r=sr;g=sg;b=sb;}}
+        else{r=blendPx(r,sr,mode);g=blendPx(g,sg,mode);b=blendPx(b,sb,mode);}
+      }
+      out[j]=Math.round(comp[j]+m*(65535*r-comp[j]));
+      out[j+1]=Math.round(comp[j+1]+m*(65535*g-comp[j+1]));
+      out[j+2]=Math.round(comp[j+2]+m*(65535*b-comp[j+2]));
+    }
+    return out;
+  }
+
  function *tiles(w,h,edge=1024){
    for(let y=0;y<h;y+=edge)for(let x=0;x<w;x+=edge)yield {x,y,w:Math.min(edge,w-x),h:Math.min(edge,h-y)}
  }
@@ -555,7 +661,8 @@ const StarSoft = (()=>{
  return {
    PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
-   resolvePreset,suggestPreset,starComp,scan,choose,paint,tiles,bounds
+   resolvePreset,suggestPreset,starComp,scan,choose,paint,tiles,bounds,
+    BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };
 })();
 module.exports=StarSoft;

@@ -242,6 +242,40 @@ if (fs.existsSync(path.join(root, 'test'))) {
   const cKnot = E.starComp(dimKnot, Object.assign({}, flatAuto, { bgBoost: 2.0 }));
   assert.ok(cKnot.scoreEff < 3.5, `dim core knot should not explode into bright star fog blob (got scoreEff=${cKnot.scoreEff.toFixed(2)})`);
   assert.ok(cKnot.screenGain <= 1.85);
+
+  // 2i. Selection-aware resolvePreset: large dark foreground outside selection must NOT pull down sky blackpoint
+  const fgField = { lum: new Float32Array(200), ha: new Float32Array(200), grad: new Float32Array(200), sel: new Float32Array(200) };
+  for (let i = 0; i < 200; i++) {
+    if (i < 100) { fgField.lum[i] = 0.0; fgField.sel[i] = 0.0; } // 50% pitch-black foreground outside sky selection
+    else { fgField.lum[i] = i < 160 ? 0.30 : 0.64; fgField.sel[i] = 1.0; } // selected sky: 30% dark sky + 64% Milky Way
+  }
+  const selAuto = E.resolvePreset('auto', fgField);
+  assert.ok(selAuto.bgBlack >= 0.31, `selection-aware bgBlack should ignore unselected black foreground (got ${(selAuto.bgBlack * 100).toFixed(1)}%)`);
+
+  // 2j. Step ② Bright-Star Boost: continuous magnitude hierarchy, smooth C1 radial falloff, faint-neighbor avoidance, all 5 blend modes black-safe
+  const bStars = [
+    { x: 60, y: 60, r: 6.0, p: 0.95, score: 11.0, scoreEff: 11.0 },
+    { x: 140, y: 60, r: 4.0, p: 0.70, score: 5.6, scoreEff: 5.6 },
+    { x: 200, y: 60, r: 2.6, p: 0.50, score: 2.7, scoreEff: 2.7 }
+  ];
+  const neighbor = { x: 76, y: 60, r: 2.2, p: 0.30, score: 1.5, scoreEff: 1.5 }; // faint neighbor inside primary star feather
+  const items = E.prepareBoost(bStars, [...bStars, neighbor], { threshold: 2.5, feather: 2.6, gradient: 0.6, avoid: true });
+  assert.equal(items.length, 3);
+  assert.ok(items[0].weight > 0.92 && items[1].weight > 0.30 && items[1].weight < 0.80 && items[2].weight >= 0.10 && items[2].weight < 0.25, 'boost weights must form smooth magnitude hierarchy');
+  assert.ok(items[0].notches.length === 1, 'faint neighbor inside feather should register avoidance notch');
+  const mBox = { x: 0, y: 0, w: 240, h: 120 };
+  const mask16 = E.renderBoostMaskTile(items, mBox, 16);
+  assert.ok(mask16[60 * 240 + 60] > 60000, 'primary star core stays bright');
+  assert.ok(mask16[60 * 240 + 76] < 5000, 'faint neighbor center suppressed cleanly by avoidance notch');
+  assert.equal(mask16[10 * 240 + 10], 0, 'empty sky stays pure black');
+  // Verify all 5 Lighten-group blend modes leave background untouched where star pixel is black (0)
+  for (const bm of E.BLEND_KEYS) {
+    const comp1 = new Uint16Array([22000, 18000, 30000, 22000, 18000, 30000]);
+    const star1 = new Uint16Array([0, 0, 0, 26000, 32000, 48000]);
+    const out1 = E.compositeBoost(comp1, star1, new Float32Array([1, 1]), bm, 3, 1);
+    assert.deepEqual(Array.from(out1.subarray(0, 3)), [22000, 18000, 30000], `${bm} must never darken background on black star pixels`);
+    assert.ok(out1[5] > comp1[5], `${bm} must brighten star pixels`);
+  }
 }
 
 // --- 3. Mock Photoshop UXP Host tests for BOTH commands (starSoft & splitMilkyWay) ---
@@ -292,7 +326,16 @@ const doc = {
       const idx = doc.layers.indexOf(k);
       if (idx >= 0) doc.layers.splice(idx, 1);
     }
-    const g = { id: nextId++, name: opt.name, kind: 'Group', blendMode: opt.blendMode, opacity: opt.opacity, visible: true, layers: kids };
+    const g = {
+      id: nextId++, name: opt.name, kind: 'Group', blendMode: opt.blendMode, opacity: opt.opacity, visible: true, layers: kids,
+      move: async (target) => {
+        const idx = doc.layers.indexOf(g);
+        if (idx >= 0) doc.layers.splice(idx, 1);
+        const to = doc.layers.indexOf(target);
+        doc.layers.splice(to >= 0 ? to : 0, 0, g);
+      }
+    };
+    for (const k of kids) k.parent = g;
     doc.layers.unshift(g);
     return g;
   }
@@ -310,7 +353,7 @@ const ps = {
     BitsPerChannelType: { SIXTEEN: 16, EIGHT: 8 },
     DocumentMode: { RGB: 'RGB' },
     LayerKind: { NORMAL: 'RGB', GROUP: 'Group' },
-    BlendMode: { NORMAL: 'Normal', SCREEN: 'Screen', COLORDODGE: 'ColorDodge' },
+    BlendMode: { NORMAL: 'Normal', SCREEN: 'Screen', COLORDODGE: 'ColorDodge', LINEARDODGE: 'LinearDodge', LIGHTEN: 'Lighten', LIGHTERCOLOR: 'LighterColor', PASSTHROUGH: 'passThrough' },
     ElementPlacement: { PLACEBEFORE: 'placeBefore' }
   },
   core: { executeAsModal: async (fn, opt) => { assert.ok(opt.interactive); return fn(ctx); } },
@@ -542,5 +585,67 @@ assert.equal(typeof starSoftCmd, 'function');
   assert.equal(doc.layers[1].id, curveLayer.id);
   assert.equal(starlessLayer.visible, true);
 
-  console.log('PASS 0.3.2 · unified panel, 3-layers-in-group, star-group softening (bg excluded), flat-sky auto blackpoint, anti-fog guard, H-alpha exclusion, adaptive max-core transition, adjust-layer curve mask, clipped star stack, Unscreen roundtrip, 16-bit mask/seam, rollback · shoulders', at(254), at(1010), at(1038));
+  // --- Test Step ② Bright-Star Boost Group on Star Group + Step ③ Softening reading BOTH groups with custom blend modes ---
+  doc.layers = [grp1, starlessLayer];
+  doc.activeLayers = [grp1];
+  grp1.visible = true; starlessLayer.visible = true;
+  maskWrites = []; changes = [];
+  api.fakeBoostDialog = async (src, data) => {
+    assert.equal(src.starGroup.id, grp1.id);
+    assert.equal(src.boostGroup, null);
+    const chosen = E.choose(data.all, 2.5);
+    assert.equal(chosen.length, 2);
+    return { action: 'boost', chosen, opt: { layers: 3, blendMode: 'linearDodge', feather: 2.4, gradient: 0.6, avoid: true, opacity: 0.9, threshold: 2.5, neighbors: data.all } };
+  };
+  vm.runInNewContext('unifiedDialog=fakeBoostDialog;', api);
+  await starSoftCmd();
+  assert.deepEqual(alerts, []);
+  const boostGrp = doc.layers[0];
+  assert.equal(boostGrp.kind, 'Group');
+  assert.ok(/^星点强化组 · 3层 · 线性减淡/.test(boostGrp.name));
+  assert.equal(boostGrp.blendMode, 'passThrough');
+  assert.equal(boostGrp.opacity, 90);
+  assert.equal(boostGrp.layers.length, 3, 'boost group contains 3 duplicated star layers');
+  for (const cl of boostGrp.layers) assert.equal(cl.blendMode, 'LinearDodge');
+  assert.equal(doc.layers[1].id, grp1.id, 'boost group placed directly above Star Group');
+  assert.equal(maskWrites.length, 2, '16-bit graded point mask written across both tiles');
+  assert.equal(maskWrites[0].layerID, boostGrp.id);
+  assert.ok(maskWrites[0].imageData.buf[160 * 1024 + 240] > 55000, 'bright star core white on boost mask');
+  assert.equal(maskWrites[0].imageData.buf[10 * 1024 + 10], 0, 'dark sky stays black on boost mask');
+
+  // Step ③ launched while user has a layer INSIDE 星点强化组 selected: auto-detects grp1 + boostGrp, outputs custom blendMode above boostGrp!
+  doc.activeLayers = [boostGrp.layers[0]];
+  changes = [];
+  api.fakeBoostedSoftDialog = async (src, data) => {
+    assert.equal(src.starGroup.id, grp1.id);
+    assert.equal(src.boostGroup.id, boostGrp.id);
+    assert.equal(src.topAnchor.id, boostGrp.id);
+    const chosen = E.choose(data.all, 4);
+    assert.equal(chosen.length, 2);
+    return { action: 'soft', chosen, opt: { range: 1.1, amount: 1.8, model: 'moffat', blendMode: 'linearDodge' } };
+  };
+  vm.runInNewContext('unifiedDialog=fakeBoostedSoftDialog;', api);
+  await starSoftCmd();
+  assert.deepEqual(alerts, []);
+  assert.equal(doc.layers[0].blendMode, 'LinearDodge', 'soft halo respects user-selected blendMode');
+  assert.equal(doc.layers[1].id, boostGrp.id, 'soft halo placed directly above boost group');
+  assert.equal(doc.layers[2].id, grp1.id);
+  assert.equal(starlessLayer.visible, true);
+
+  // Re-running Step ② hides old boost group non-destructively and stacks new one on top
+  doc.layers = [boostGrp, grp1, starlessLayer];
+  doc.activeLayers = [boostGrp];
+  maskWrites = []; changes = [];
+  api.fakeReboostDialog = async (src, data) => {
+    assert.equal(src.boostGroup.id, boostGrp.id);
+    return { action: 'boost', chosen: E.choose(data.all, 2.5), opt: { layers: 2, blendMode: 'dodge', feather: 2.0, gradient: 0.5, avoid: false, opacity: 1, threshold: 2.5, neighbors: data.all } };
+  };
+  vm.runInNewContext('unifiedDialog=fakeReboostDialog;', api);
+  await starSoftCmd();
+  assert.deepEqual(alerts, []);
+  assert.equal(boostGrp.visible, false, 'previous boost group hidden non-destructively');
+  assert.equal(doc.layers[0].layers.length, 2);
+  assert.equal(doc.layers[0].layers[0].blendMode, 'ColorDodge');
+
+  console.log('PASS 0.4.0 · guided 3-step panel, selection-aware auto levels, step-2 boost group + 16-bit graded point mask + neighbor avoidance, custom blend modes across all 3 steps, step-3 stacked star-group+boost-group softening, rollback · shoulders', at(254), at(1010), at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });
