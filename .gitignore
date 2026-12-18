@@ -1,0 +1,5 @@
+*.tif
+*.TIF
+*.psd
+*.bin
+node_modules/
