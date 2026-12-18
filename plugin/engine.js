@@ -111,7 +111,7 @@ const StarSoft = (()=>{
        field.lum[i]=field.allLum[i]/ac;
        r=field.allR[i]/ac;g=field.allG[i]/ac;b=field.allB[i]/ac;
      }
-     field.ha[i]=haFactor(r,g,b);
+     field.ha[i]=0;
      previewRgb[i*3]=Math.round(255*clip(r));
      previewRgb[i*3+1]=Math.round(255*clip(g));
      previewRgb[i*3+2]=Math.round(255*clip(b));
@@ -172,7 +172,7 @@ const StarSoft = (()=>{
    const raw=new Float32Array(n);
    for(let i=0;i<n;i++){
      const bg=Math.max(0,lum[i]-gs*grad[i]);
-     let m=levelsWeight(bg,opt)*(1-ha[i]);
+     let m=levelsWeight(bg,opt)*(1-ha[i]); if(field.density)m+=clip(opt.density===undefined?.25:opt.density)*(field.density[i]-m);
      if(sel)m*=sel[i];
      raw[i]=m;
    }
@@ -283,10 +283,10 @@ const StarSoft = (()=>{
    // and gate by real peak prominence so dim/diffuse Milky Way star-cloud knots don't turn into white fog blobs.
    const bgCap=Math.min(.58,bgRaw);
    const prom=smooth(.18,.46,s.p);
-   const boostNorm=Math.min(1,.58*boost+.42*Math.min(1,boost));
+   const boostNorm=boost<=1?boost:1+.55*(boost-1);
    const pDenom=1-Math.min(.56,boostNorm*eff*bgCap*(.35+.65*prom));
    const pEff=Math.min(1,s.p/pDenom);
-   const scoreEff=s.r*Math.pow(pEff,.85)*(1+.14*boostNorm*eff*bgCap*prom)*nonHa;
+   const scoreEff=s.score*Math.pow(pEff/Math.max(.001,s.p),.85)*(1+.14*boostNorm*eff*bgCap*prom)*nonHa;
    const hiP=opt.hiProtect===undefined?.74:clip(opt.hiProtect);
    const hiRoll=hiP<.99?(1-.48*smooth(hiP,Math.min(.99,hiP+.22),bgRaw)):1;
    const sDenom=1-Math.min(.58,.72*boostNorm*eff*bgCap*hiRoll*(.45+.55*prom));
@@ -296,6 +296,71 @@ const StarSoft = (()=>{
    return {bg,lvl,eff,pEff,scoreEff,screenGain,rangeScale,haKeep:nonHa};
  }
 
+ // Aperture photometry in encoded RGB. These are relative, not calibrated magnitudes.
+ function measure(Y,w,h,x,y,r,floor){
+   let flux=0,xx=0,yy=0,xy=0,ring=[];
+   const R=Math.ceil(2.8*r);
+   for(let j=Math.max(0,Math.floor(y)-R);j<=Math.min(h-1,Math.ceil(y)+R);j++)
+    for(let i=Math.max(0,Math.floor(x)-R);i<=Math.min(w-1,Math.ceil(x)+R);i++){
+     const a=i-x,b=j-y,d=(a*a+b*b)/(r*r),v=Y[j*w+i];
+     if(d>=4&&d<=7.84)ring.push(v);
+     if(d>2.25)continue;
+     let z=Math.max(0,v-floor);flux+=z;xx+=z*a*a;yy+=z*b*b;xy+=z*a*b;
+    }
+   ring.sort((a,b)=>a-b);
+   const q=t=>ring[Math.floor(ring.length*t)]||0;
+   const noise=Math.max(.002,(q(.75)-q(.25))/1.349);
+   const ratio=Math.min(1,Math.hypot(xx-yy,2*xy)/Math.max(.00001,xx+yy));
+   return {flux,ecc:Math.sqrt(2*ratio/(1+ratio)),noise}
+ }
+ function density(field,stars){
+   const {gw,gh,w,h}=field,a=new Float32Array(gw*gh);
+   for(const s of stars)if(s.snr>=4&&s.ecc<.88)a[Math.floor(s.y*gh/h)*gw+Math.floor(s.x*gw/w)]++;
+   const z=blurGrid(a,gw,gh,Math.max(2,Math.round(Math.max(gw,gh)/42)));
+   const v=z.slice().sort(),lo=v[Math.floor(v.length*.15)],hi=v[Math.floor(v.length*.95)];
+   if(stars.length>=20&&hi>lo)field.density=z.map(x=>smooth(lo,hi,x));
+ }
+ function losses(stars,now,b){
+   const result=[];
+   for(const s of stars){
+    if(s.r>8||s.p<.14||s.snr<4||s.ecc>.87||s.score>4.8||s.sel===0)continue;
+    let peak=0,flux=0;
+    const x=s.x-b.x,y=s.y-b.y,R=Math.ceil(s.r*1.5);
+    for(let j=Math.max(0,Math.floor(y)-R);j<=Math.min(b.h-1,Math.ceil(y)+R);j++)
+     for(let i=Math.max(0,Math.floor(x)-R);i<=Math.min(b.w-1,Math.ceil(x)+R);i++){
+      const d=Math.hypot(i-x,j-y);if(d>s.r*1.5)continue;
+      const k=(j*b.w+i)*3,val=(.24*now[k]+.52*now[k+1]+.24*now[k+2])/65535;
+      flux+=val;if(d<=s.r)peak=Math.max(peak,val)
+     }
+    const loss=smooth(.18,.85,1-.45*flux/Math.max(.001,s.flux)-.55*peak/s.p);
+    if(loss>0)result.push({...s,loss})
+   }
+   return result
+ }
+ function recover(list,src,box,amount){
+   const rgb=new Uint16Array(src.length);
+   for(const s of list){
+    let x=s.x-box.x,y=s.y-box.y,R=1.5*s.r;
+    if(x+R<0||y+R<0||x-R>=box.w||y-R>=box.h)continue;
+    for(let j=Math.max(0,Math.ceil(y-R));j<=Math.min(box.h-1,y+R);j++)
+     for(let i=Math.max(0,Math.ceil(x-R));i<=Math.min(box.w-1,x+R);i++){
+      let k=3*(j*box.w+i),gain=amount*s.loss*s.mw*(1-smooth(.35,1.5,Math.hypot(i-x,j-y)/s.r));
+      for(let c=k;c<k+3;c++)rgb[c]=Math.max(rgb[c],Math.round(Math.max(0,src[c]-65535*s.floor)*gain))
+     }
+   }
+   return rgb
+ }
+ function protectRGB(rgb,keep){
+   if(!keep)return rgb;
+   const out=rgb.slice();
+   for(let j=0;j<rgb.length;j+=3){
+     const hi=Math.max(rgb[j],rgb[j+1],rgb[j+2])/65535;
+     if(hi<=.55)continue;
+     const k=1-keep*(hi-.55-.12*(1-Math.exp(-((hi-.55)/.12))))/hi;
+     for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*k);
+   }
+   return out;
+ }
  function scan(rgb,w,h,left,top,box,bgRgb=null,selBuf=null,bgField=null){
   if(rgb.length!==w*h*3)throw Error("星层像素长度不符");
   if(bgRgb&&bgRgb.length!==w*h*3)throw Error("背景像素长度不符");
@@ -352,7 +417,7 @@ const StarSoft = (()=>{
     if(ay.length<8)return {bg:0,ha:0};
     ay.sort((a,b)=>a-b);ar.sort((a,b)=>a-b);ag.sort((a,b)=>a-b);ab.sort((a,b)=>a-b);
     const q=useClean?.35:.20,k=Math.floor(q*ay.length);
-    return {bg:ay[k],ha:haFactor(ar[k],ag[k],ab[k])};
+    return {bg:ay[k],ha:0};
   }
   function sampleCrowd(x,y,rRef,floor){
     let sum=0,cnt=0;
@@ -406,10 +471,10 @@ const StarSoft = (()=>{
     const bgInfo=(BY||hasField)?sampleBg(x,y,r,floor):{bg:0,ha:0};
     const bg=bgInfo.bg,ha=bgInfo.ha;
     const crowd=sampleCrowd(x,y,r,floor);
-    const score=r*Math.pow(p,.85);
+    const {flux,ecc,noise}=measure(Y,w,h,x,y,r,floor),snr=p/noise,fwhm=2*r; const score=r*Math.pow(p,.85)*(.8+.2*Math.min(1.3,Math.sqrt(flux/(3.4*r*r*p))))*(1-.32*smooth(.7,.98,ecc));
     const pMax=Math.min(1,p/Math.max(.28,1-Math.min(.72,2*bg)));
     const scoreMax=r*Math.pow(pMax,.85)*(1+.33*Math.min(.75,bg));
-    if(scoreMax<1.25)return;
+    if(scoreMax<.38)return;
     // Azimuthally symmetric halo test resists clumpy Milky Way neighbors.
     const rFar=Math.min(72,Math.max(28,4*r));
     const far=med(x,y,rFar,-1,.18);
@@ -434,7 +499,7 @@ const StarSoft = (()=>{
     const chroma=1-Math.min(...color);
     const reliability=weight>.05?.62+.38*smooth(.025,.32,chroma):(p>.65||maxHi>.94?.68:.38);
     const sel=selBuf?selBuf[Math.round(y)*w+Math.round(x)]/255:1;
-    stars.push({x:left+x,y:top+y,r,p,score,ext,color,reliability,bg,ha,bgGrad:0,crowd,sel})
+    stars.push({x:left+x,y:top+y,r,p,score,flux,ecc,snr,fwhm,floor,ext,color,reliability,bg,ha,bgGrad:0,crowd,sel})
   }
   const y0=Math.max(5,box.y-top),y1=Math.min(h-5,box.y+box.h-top);
   const x0=Math.max(5,box.x-left),x1=Math.min(w-5,box.x+box.w-left);
@@ -525,13 +590,13 @@ const StarSoft = (()=>{
       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
        let d2=(i-u)*(i-u)+yy;
        if(d2>R*R||d2<.2025*r*r)continue;
-       const z=a*raw(Math.sqrt(d2)/r,range,model,innerHi);
+       const t=Math.sqrt(d2)/r,far=options.far||0,z=a*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
        if(z<.5/65535)continue;
        let b=(i+w*j)*3;touched=true;
        // Smooth intensity roll-off preserving RGB hue ratios without bright ring overshoots.
        const gain=z<=.28?z:.28+.34*(1-Math.exp(-(z-.28)/.34));
        for(let c=0;c<3;c++){
-         const val=gain*s.color[c];
+         const val=gain*(1-(1-s.color[c])*(options.tint===undefined?1:options.tint));
          acc[b+c]=1-(1-acc[b+c])*(1-val);
        }
       }
@@ -594,12 +659,12 @@ const StarSoft = (()=>{
         for(let v=d0;v<=d1;v++)for(let u=c0;u<=c1;u++){
           for(const n of grid.get(u+','+v)||[]){
             const d=Math.hypot(n.x-s.x,n.y-s.y);
-            if(d<=Math.max(core+n.r,1.35*(s.r+n.r))||d>=R+2*n.r||n.score>=s.score)continue;
-            notches.push({x:n.x,y:n.y,r0:.7*n.r,r1:1.9*n.r});
+            if(d<=Math.max(s.r,1.1*n.r)||d>=R+2*n.r||n.score>=s.score)continue;
+            notches.push({x:n.x,y:n.y,r0:Math.min(.7*n.r,.4*d),r1:Math.min(1.9*n.r,d-.5*s.r)});
           }
         }
       }
-      return {x:s.x,y:s.y,r:s.r,R,core,weight,notches};
+      return {x:s.x,y:s.y,r:s.r,R,core,guard:(opt.guard||0)*smooth(.4,.93,s.p),weight,notches};
     });
   }
   function renderBoostMaskF(items,box){
@@ -614,7 +679,7 @@ const StarSoft = (()=>{
           if(d>=R)continue;
           let t=1;
           if(d>it.core){const q=(d-it.core)/span;t=Math.exp(-3.2*q*q)*(1-q*q);}
-          let val=it.weight*t;
+          let val=it.weight*t*(1-(it.guard||0)*(1-smooth(.35,1.15,d/it.r)));
           for(const n of ns){const dn=Math.hypot(i-n.x,j-n.y);if(dn<n.r1)val*=smooth(n.r0,n.r1,dn);}
           const p=j*box.w+i;
           if(val>out[p])out[p]=val;
@@ -659,10 +724,12 @@ const StarSoft = (()=>{
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
  return {
-   PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
+   protectRGB,losses,recover,density,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
    resolvePreset,suggestPreset,starComp,scan,choose,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };
 })();
 module.exports=StarSoft;
+
+

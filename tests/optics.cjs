@@ -1,0 +1,16 @@
+const E=require('../plugin/engine'),assert=require('node:assert/strict');
+const s={x:50,y:50,r:5,p:.96,score:5,bg:.32,sel:1,color:[.4,.7,1],reliability:1,ext:0,select:1},b={x:0,y:0,w:101,h:101};
+assert.ok(E.starComp(s,{bgBoost:2}).scoreEff>E.starComp(s,{bgBoost:1}).scoreEff);
+const a=E.paint([s],b,{far:0}).rgb,z=E.paint([s],b,{far:.6,tint:1}).rgb;
+assert.equal(z[5100*3],0);assert.ok(z[5123*3+2]>a[5123*3+2]);assert.ok(z[5106*3]<z[5106*3+2]);
+const c=E.protectRGB(Uint16Array.from({length:65536*3},(_,i)=>i/3),1);
+for(let i=3;i<c.length;i+=3)assert.ok(c[i]>=c[i-3]);
+const mask=guard=>E.renderBoostMaskF(E.prepareBoost([s],[s],{guard}),b);
+assert.ok(mask(1)[5100]<mask(0)[5100]);
+const stars=[{...s,loss:1,mw:1,floor:0}],u=new Uint16Array(101*101*3).fill(32000);
+assert.equal(E.recover(stars,u,b,0)[5100*3],0);
+const whole=E.recover(stars,u,b,.45);
+assert.equal(whole[5100*3],14400);
+const crop=E.recover(stars,new Uint16Array(3*51*101).fill(32000),{...b,x:50,w:51},.45);
+for(let j=0;j<101;j++)assert.deepEqual(crop.slice(j*153,j*153+153),whole.slice(j*303+150,j*303+303));
+console.log('PASS optics, mask, 200% gain, monotone highlights, tiled recovery');

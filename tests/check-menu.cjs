@@ -292,6 +292,7 @@ function makeLayer(id, name, extra = {}) {
       const list = doc.layers;
       const from = list.indexOf(l);
       if (from >= 0) list.splice(from, 1);
+      if(target.parent){l.parent=target.parent;const a=l.parent.layers;a.splice(a.indexOf(target),0,l);return}
       const to = list.indexOf(target);
       list.splice(to >= 0 ? to : 0, 0, l);
     },
@@ -347,7 +348,7 @@ const ctx = {
     resumeHistory: async (sid, ok) => { assert.equal(sid, 'hist'); signals.push(ok); if (!ok) doc.layers = [star]; }
   }
 };
-const ps = {
+const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   app: { documents: docs, activeDocument: doc, showAlert: async msg => alerts.push(msg) },
   constants: {
     BitsPerChannelType: { SIXTEEN: 16, EIGHT: 8 },
@@ -396,6 +397,7 @@ const api = {
 };
 
 vm.runInNewContext(main, api);
+const realDialog=vm.runInNewContext('unifiedDialog',api);
 const starSoftCmd = hooks.commands.starSoft;
 assert.equal(typeof starSoftCmd, 'function');
 
@@ -647,5 +649,40 @@ assert.equal(typeof starSoftCmd, 'function');
   assert.equal(doc.layers[0].layers.length, 2);
   assert.equal(doc.layers[0].layers[0].blendMode, 'ColorDodge');
 
-  console.log('PASS 0.4.0 · guided 3-step panel, selection-aware auto levels, step-2 boost group + 16-bit graded point mask + neighbor avoidance, custom blend modes across all 3 steps, step-3 stacked star-group+boost-group softening, rollback · shoulders', at(254), at(1010), at(1038));
+  doc.layers=[grp1,starlessLayer];doc.activeLayers=[grp1];changes=[];
+  const backup=grp1.layers[2];backup.visible=false;
+  const s=E.scan(sourcePixel,w,h,0,0,{x:0,y:0,w,h})[0];
+  api.recoveryTest=async(src,data)=>{
+    assert.equal(src.original.id,backup.id);
+    src.lost=[{...s,mw:1,loss:1}];
+    const nodes={},wait=()=>new Promise(r=>setTimeout(r,15));
+    api.document={body:{appendChild(){}},createElement:()=>({
+      set innerHTML(html){
+        for(const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)){
+          const id=tag.match(/ id="([^"]+)"/)[1];
+          nodes[id]={style:{},checked:tag.includes(' checked'),value:(tag.match(/ value="([^"]+)"/)||[])[1],addEventListener(k,f){this[k]=f}};
+        }
+      },querySelector:q=>nodes[q.slice(1)],remove(){},close(){},
+      async uxpShowModal(){
+        await wait();
+        for(const k of [1,3,2]){nodes['st'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
+        nodes.rebuild.checked=true;nodes.rebuild.change();await wait();
+        for(const k of ['before','mask','fx']){nodes['v2_'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
+        nodes.recovery.value=55;nodes.recovery.input();await wait();
+        assert.match(nodes.recoverylabel.textContent,/55/);assert.ok(nodes.bpv.src);nodes.apply.click();
+      }
+    })};
+    const result=await realDialog(src,data);assert.equal(result.amount,.55);return result;
+  };
+  vm.runInNewContext('unifiedDialog=recoveryTest;',api);
+  await starSoftCmd();assert.deepEqual(alerts,[]);
+  assert.equal(grp1.layers[0].blendMode,'Lighten');assert.ok(changes.length);
+  assert.equal(backup.visible,false);
+  maskWrites=[];ps.action.batchPlay=async()=>[{hasUserMask:true}];
+  doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
+  vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
+  await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
+  console.log('PASS 0.5.0 · guided 3-step panel, selection-aware auto levels, step-2 boost group + 16-bit graded point mask + neighbor avoidance, custom blend modes across all 3 steps, step-3 stacked star-group+boost-group softening, rollback · shoulders', at(254), at(1010), at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });
+
+

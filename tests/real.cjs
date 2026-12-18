@@ -1,0 +1,11 @@
+const E=require('../plugin/engine'),{tile,demo}=require('../../StarSoft4283/test/run.cjs'),assert=require('node:assert/strict');
+let b={x:2468,y:5158,w:1024,h:1024},g=tile('bg',b),d=tile('pair',b),box={x:0,y:0,w:1024,h:1024};
+const f=E.createBgField(1024,1024);E.accumulateBgField(f,g,null,0,0,1024,1024,box);E.finalizeBgField(f);
+let s=E.scan(d,1024,1024,0,0,box,null,null,f);E.density(f,s);
+const same=E.losses(s,d,box),now=demo(d.slice(),1024,1024),lost=E.losses(s,now,box);
+const m=E.buildMaskGrid(f,E.resolvePreset('auto',f));
+for(const a of lost)a.mw=E.sampleGrid(m,f.gw,f.gh,f.w,f.h,a.x,a.y);
+let eligible=lost.filter(a=>a.mw>.15);
+const rgb=E.recover(eligible,d,box,.45);
+console.log({stars:s.length,same:same.length,lost:lost.length,eligible:eligible.length,raised:rgb.reduce((n,v,i)=>n+(v>now[i]),0),increasedCores:eligible.filter(a=>{let k=3*(Math.round(a.y)*box.w+Math.round(a.x));return rgb[k+1]>now[k+1]+257}).length});
+assert.equal(same.length,0);assert.ok(eligible.length&&rgb.some((v,i)=>v>now[i]));
