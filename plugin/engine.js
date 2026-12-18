@@ -1,21 +1,311 @@
-// X_ming StarSoft · deterministic tiled analysis, encoded RGB [0..65535].
-// No filesystem or host dependencies. Coordinates are global pixel indices.
+// X_ming StarSoft 0.3.1 · deterministic tiled analysis, encoded RGB [0..65535].
+// Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
  function smooth(a,b,x){x=clip((x-a)/(b-a));return x*x*(3-2*x)}
  const angles=Array.from({length:24},(_,i)=>[Math.cos((i+.33)*Math.PI/12),Math.sin((i+.33)*Math.PI/12)]);
  const pad=112;
- function scan(rgb,w,h,left,top,box){
+
+ // Preset baselines: 'auto' derives black/white dynamically from the photo's own sky distribution.
+ const PRESETS={
+   auto:{bgBoost:1.0,bgBlack:.06,bgGamma:1.22,bgWhite:.50,gradSub:0,hiProtect:.74,tailTrim:0,densityGate:0,smoothness:4},
+   summer:{bgBoost:1.0,bgBlack:.09,bgGamma:1.25,bgWhite:.56,gradSub:.20,hiProtect:.72,tailTrim:.14,densityGate:0,smoothness:5},
+   winter:{bgBoost:1.0,bgBlack:.03,bgGamma:1.38,bgWhite:.28,gradSub:.75,hiProtect:.62,tailTrim:0,densityGate:0,smoothness:7},
+   off:{bgBoost:0,bgBlack:.10,bgGamma:1.00,bgWhite:.58,gradSub:0,hiProtect:1,tailTrim:0,densityGate:0,smoothness:4}
+ };
+
+ // Detect strong red H-alpha emission nebulae (R >> G, B) so softening is skipped there,
+ // while leaving golden Milky Way core, cool Winter Milky Way, pink/blue M42, and dark sky untouched (0).
+ function haFactor(r,g,b){
+   const excess=r-Math.max(g,b);
+   const ratio=r/Math.max(.04,.6*g+.4*b);
+   return smooth(.14,.32,excess)*smooth(1.45,2.2,ratio);
+ }
+
+ // Coarse background field (<= 256px max edge) for low-freq horizon gradient estimation & smooth mask generation.
+ function createBgField(w,h,maxEdge=256){
+   const scale=Math.min(1,maxEdge/Math.max(w,h));
+   const gw=Math.max(8,Math.round(w*scale)),gh=Math.max(8,Math.round(h*scale));
+   const n=gw*gh;
+   return {
+     w,h,gw,gh,
+     lum:new Float32Array(n),
+     ha:new Float32Array(n),
+     rSum:new Float32Array(n),gSum:new Float32Array(n),bSum:new Float32Array(n),
+     cnt:new Uint32Array(n),
+     allLum:new Float32Array(n),
+     allR:new Float32Array(n),allG:new Float32Array(n),allB:new Float32Array(n),
+     allCnt:new Uint32Array(n),
+     grad:new Float32Array(n),
+     sel:null,
+     finalized:false
+   };
+ }
+ function accumulateBgField(field,compRgb,starRgb,bx,by,bw,bh,box,selBuf=null){
+   const {w,h,gw,gh}=field;
+   if(selBuf&&!field.sel){field.sel=new Float32Array(gw*gh);field.selCnt=new Uint32Array(gw*gh);}
+   const y0=Math.max(0,box.y-by),y1=Math.min(bh,box.y+box.h-by);
+   const x0=Math.max(0,box.x-bx),x1=Math.min(bw,box.x+box.w-bx);
+   const step=Math.max(1,Math.floor(Math.min(w/gw,h/gh)/2));
+   for(let y=y0;y<y1;y+=step){
+     const gy=Math.min(gh-1,Math.floor((by+y)*gh/h));
+     for(let x=x0;x<x1;x+=step){
+       const gx=Math.min(gw-1,Math.floor((bx+x)*gw/w));
+       const gi=gy*gw+gx;
+       const pi=y*bw+x,j=pi*3;
+       const cr=compRgb[j]/65535,cg=compRgb[j+1]/65535,cb=compRgb[j+2]/65535;
+       const cy=.24*cr+.52*cg+.24*cb;
+       const sy=starRgb?(.24*starRgb[j]+.52*starRgb[j+1]+.24*starRgb[j+2])/65535:0;
+       field.allLum[gi]+=cy;
+       field.allR[gi]+=cr;field.allG[gi]+=cg;field.allB[gi]+=cb;
+       field.allCnt[gi]++;
+       if(sy<.05){
+         field.lum[gi]+=cy;
+         field.rSum[gi]+=cr;field.gSum[gi]+=cg;field.bSum[gi]+=cb;
+         field.cnt[gi]++;
+       }
+       if(selBuf){field.sel[gi]+=selBuf[pi]/255;field.selCnt[gi]++;}
+     }
+   }
+ }
+ function blur1D(src,dst,w,h,rad,horiz){
+   if(rad<=0){dst.set(src);return;}
+   const win=2*rad+1;
+   if(horiz){
+     for(let y=0;y<h;y++){
+       const o=y*w;let s=0;
+       for(let k=-rad;k<=rad;k++)s+=src[o+Math.max(0,Math.min(w-1,k))];
+       for(let x=0;x<w;x++){
+         dst[o+x]=s/win;
+         s+=src[o+Math.min(w-1,x+rad+1)]-src[o+Math.max(0,x-rad)];
+       }
+     }
+   }else{
+     for(let x=0;x<w;x++){
+       let s=0;
+       for(let k=-rad;k<=rad;k++)s+=src[Math.max(0,Math.min(h-1,k))*w+x];
+       for(let y=0;y<h;y++){
+         dst[y*w+x]=s/win;
+         s+=src[Math.min(h-1,y+rad+1)*w+x]-src[Math.max(0,y-rad)*w+x];
+       }
+     }
+   }
+ }
+ function blurGrid(src,w,h,rad){
+   const r=Math.max(0,Math.round(rad));
+   const a=new Float32Array(src),b=new Float32Array(src.length);
+   if(r<=0)return a;
+   for(let p=0;p<3;p++){blur1D(a,b,w,h,r,true);blur1D(b,a,w,h,r,false);}
+   return a;
+ }
+ function finalizeBgField(field){
+   const {gw,gh}=field,n=gw*gh;
+   const previewRgb=new Uint8Array(n*3);
+   for(let i=0;i<n;i++){
+     const c=field.cnt[i],ac=field.allCnt[i];
+     let r=0,g=0,b=0;
+     if(c>0){
+       field.lum[i]/=c;
+       r=field.rSum[i]/c;g=field.gSum[i]/c;b=field.bSum[i]/c;
+     }else if(ac>0){
+       field.lum[i]=field.allLum[i]/ac;
+       r=field.allR[i]/ac;g=field.allG[i]/ac;b=field.allB[i]/ac;
+     }
+     field.ha[i]=haFactor(r,g,b);
+     previewRgb[i*3]=Math.round(255*clip(r));
+     previewRgb[i*3+1]=Math.round(255*clip(g));
+     previewRgb[i*3+2]=Math.round(255*clip(b));
+     if(field.sel&&field.selCnt[i]>0)field.sel[i]/=field.selCnt[i];
+   }
+   field.previewRgb=previewRgb;
+   // Estimate smooth vertical horizon / airglow floor via per-row 10th percentile + vertical smoothing.
+   const rowFloor=new Float32Array(gh);
+   const rowBuf=new Float32Array(gw);
+   for(let y=0;y<gh;y++){
+     rowBuf.set(field.lum.subarray(y*gw,(y+1)*gw));
+     rowBuf.sort();
+     rowFloor[y]=rowBuf[Math.floor(.10*gw)];
+   }
+   const vRad=Math.max(1,Math.round(gh*.06));
+   const smoothRow=new Float32Array(gh),tmpRow=new Float32Array(gh);
+   blur1D(rowFloor,tmpRow,1,gh,vRad,false);
+   blur1D(tmpRow,smoothRow,1,gh,vRad,false);
+   let sMin=1;
+   for(let y=0;y<gh;y++)if(smoothRow[y]<sMin)sMin=smoothRow[y];
+   for(let y=0;y<gh;y++){
+     const excess=Math.max(0,smoothRow[y]-sMin);
+     field.grad.fill(excess,y*gw,(y+1)*gw);
+   }
+   field.finalized=true;
+   return field;
+ }
+ function sampleGrid(grid,gw,gh,w,h,x,y){
+   const gx=Math.max(0,Math.min(gw-1,(x+.5)*gw/w-.5));
+   const gy=Math.max(0,Math.min(gh-1,(y+.5)*gh/h-.5));
+   const x0=Math.floor(gx),y0=Math.floor(gy),x1=Math.min(gw-1,x0+1),y1=Math.min(gh-1,y0+1);
+   const fx=gx-x0,fy=gy-y0;
+   const a=grid[y0*gw+x0]*(1-fx)+grid[y0*gw+x1]*fx;
+   const b=grid[y1*gw+x0]*(1-fx)+grid[y1*gw+x1]*fx;
+   return a*(1-fy)+b*fy;
+ }
+ function attachBgField(stars,field){
+   if(!field||!field.finalized)return stars;
+   const {gw,gh,w,h,grad,sel}=field;
+   for(const s of stars){
+     s.bgGrad=sampleGrid(grad,gw,gh,w,h,s.x,s.y);
+     if(sel)s.sel=sampleGrid(sel,gw,gh,w,h,s.x,s.y);
+   }
+   return stars;
+ }
+
+ function levelsWeight(bg,opt={}){
+   const black=opt.bgBlack===undefined?.06:clip(opt.bgBlack);
+   const white=Math.max(black+.05,opt.bgWhite===undefined?.50:clip(opt.bgWhite));
+   const gamma=Math.max(.25,Math.min(4,opt.bgGamma===undefined?1.22:opt.bgGamma));
+   const u=clip((bg-black)/(white-black));
+   return u<=0?0:Math.pow(u,1/gamma);
+ }
+ function buildMaskGrid(field,opt={}){
+   const {gw,gh,lum,ha,grad,sel}=field;
+   const n=gw*gh;
+   const gs=opt.gradSub===undefined?0:clip(opt.gradSub);
+   const raw=new Float32Array(n);
+   for(let i=0;i<n;i++){
+     const bg=Math.max(0,lum[i]-gs*grad[i]);
+     let m=levelsWeight(bg,opt)*(1-ha[i]);
+     if(sel)m*=sel[i];
+     raw[i]=m;
+   }
+   const rad=opt.smoothness===undefined?4:Math.max(0,Math.min(24,Math.round(opt.smoothness)));
+   return rad>0?blurGrid(raw,gw,gh,rad):raw;
+ }
+ function renderMaskTile(maskGrid,field,box,bitDepth=16,invertStrength=0){
+   const {gw,gh,w,h}=field;
+   const out=bitDepth===16?new Uint16Array(box.w*box.h):new Uint8Array(box.w*box.h);
+   const scale=bitDepth===16?65535:255;
+   const inv=clip(invertStrength);
+   for(let y=0;y<box.h;y++){
+     const gy=Math.max(0,Math.min(gh-1,(box.y+y+.5)*gh/h-.5));
+     const y0=Math.floor(gy),y1=Math.min(gh-1,y0+1),fy=gy-y0,o0=y0*gw,o1=y1*gw,row=y*box.w;
+     for(let x=0;x<box.w;x++){
+       const gx=Math.max(0,Math.min(gw-1,(box.x+x+.5)*gw/w-.5));
+       const x0=Math.floor(gx),x1=Math.min(gw-1,x0+1),fx=gx-x0;
+       const a=maskGrid[o0+x0]*(1-fx)+maskGrid[o0+x1]*fx;
+       const b=maskGrid[o1+x0]*(1-fx)+maskGrid[o1+x1]*fx;
+       const m=clip(a*(1-fy)+b*fy);
+       const val=inv>0?clip(1-inv*m):m;
+       out[row+x]=Math.round(scale*val);
+     }
+   }
+   return out;
+ }
+
+ // Unscreen extraction for stretched RGB images: S = max(0, O - B) / max(eps, 1 - B)
+ function unscreenTile(starry,starless){
+   if(starry.length!==starless.length)throw Error("有星图与去星图像素尺寸不符");
+   const out=new Uint16Array(starry.length);
+   for(let i=0;i<starry.length;i++){
+     const o=starry[i]/65535,b=starless[i]/65535;
+     if(o<=b)continue;
+     const s=Math.min(1,(o-b)/Math.max(.04,1-b));
+     out[i]=Math.round(65535*s);
+   }
+   return out;
+ }
+
+ function resolvePreset(name,starsOrField){
+   const base=Object.assign({},PRESETS[name]||PRESETS.auto);
+   if(name==='off')return base;
+   let vals=[];
+   if(Array.isArray(starsOrField)){
+     for(const s of starsOrField){
+       if((s.ha||0)>=.65)continue;
+       vals.push(Math.max(0,(s.bg||0)-base.gradSub*(s.bgGrad||0)));
+     }
+   }else if(starsOrField&&starsOrField.lum){
+     const {lum,ha,grad}=starsOrField;
+     for(let i=0;i<lum.length;i++){
+       if(ha[i]>=.65)continue;
+       vals.push(Math.max(0,lum[i]-base.gradSub*grad[i]));
+     }
+   }
+   if(!vals.length)return Object.assign({},PRESETS.off);
+   vals.sort((a,b)=>a-b);
+   const q=p=>vals[Math.min(vals.length-1,Math.floor(p*vals.length))];
+   const bg25=q(.25),bg35=q(.35),bg92=q(.92),bg96=q(.96);
+   if(bg96<.055){
+     if(name==='auto')return Object.assign({},base,{bgBoost:0});
+     return base;
+   }
+   // Support both stretched dark-sky frames (~5% floor) and flat pre-stretch TIFFs (~30-40% sky floor).
+   if(name==='auto'){
+     base.bgBlack=clip(Math.min(.55,Math.max(.03,bg25+.025)));
+     base.bgWhite=clip(Math.min(.88,Math.max(base.bgBlack+.14,bg96)));
+     return base;
+   }
+   if(name==='summer'){
+     base.bgBlack=clip(Math.min(.58,Math.max(.06,bg35+.03)));
+     base.bgWhite=clip(Math.min(.88,Math.max(base.bgBlack+.14,Math.max(.46,bg96))));
+     return base;
+   }
+   if(name==='winter'){
+     base.bgBlack=clip(Math.min(.45,Math.max(.025,bg25+.015)));
+     base.bgWhite=clip(Math.min(.75,Math.max(base.bgBlack+.12,Math.min(.62,bg92))));
+     return base;
+   }
+   return base;
+ }
+ function suggestPreset(starsOrField){
+   const auto=resolvePreset('auto',starsOrField);
+   return auto.bgBoost>0?'auto':'off';
+ }
+
+ function starComp(s,opt={}){
+   const boost=opt.bgBoost===undefined?0:Math.max(0,Math.min(2,opt.bgBoost));
+   const sel=s.sel===undefined?1:clip(s.sel);
+   const nonHa=1-clip(s.ha||0);
+   const bgRaw=s.bg||0;
+   const gs=opt.gradSub===undefined?0:clip(opt.gradSub);
+   const bg=Math.max(0,bgRaw-gs*(s.bgGrad||0));
+   if(nonHa<=.02)return {bg,lvl:0,eff:0,pEff:s.p,scoreEff:0,screenGain:1,rangeScale:1,haKeep:0};
+   if(boost<=0||bg<=0||sel<=0)return {bg,lvl:0,eff:0,pEff:s.p,scoreEff:s.score*nonHa,screenGain:1,rangeScale:1,haKeep:nonHa};
+   const lvl=levelsWeight(bg,opt);
+   const dg=opt.densityGate===undefined?0:clip(opt.densityGate);
+   const gate=(1-dg)+dg*smooth(.003,.035,s.crowd||0);
+   const eff=lvl*gate*sel*nonHa;
+   // Physically bounded Unscreen peak recovery: scale smoothly up to 1.0x of (1 - B)
+   // and gate by real peak prominence so dim/diffuse Milky Way star-cloud knots don't turn into white fog blobs.
+   const bgCap=Math.min(.58,bgRaw);
+   const prom=smooth(.18,.46,s.p);
+   const boostNorm=Math.min(1,.58*boost+.42*Math.min(1,boost));
+   const pDenom=1-Math.min(.56,boostNorm*eff*bgCap*(.35+.65*prom));
+   const pEff=Math.min(1,s.p/pDenom);
+   const scoreEff=s.r*Math.pow(pEff,.85)*(1+.14*boostNorm*eff*bgCap*prom)*nonHa;
+   const hiP=opt.hiProtect===undefined?.74:clip(opt.hiProtect);
+   const hiRoll=hiP<.99?(1-.48*smooth(hiP,Math.min(.99,hiP+.22),bgRaw)):1;
+   const sDenom=1-Math.min(.58,.72*boostNorm*eff*bgCap*hiRoll*(.45+.55*prom));
+   const screenGain=Math.min(1.85,Math.pow(sDenom,-.85));
+   const trim=opt.tailTrim===undefined?0:opt.tailTrim;
+   const rangeScale=Math.max(.75,Math.min(1.15,1-trim*eff));
+   return {bg,lvl,eff,pEff,scoreEff,screenGain,rangeScale,haKeep:nonHa};
+ }
+
+ function scan(rgb,w,h,left,top,box,bgRgb=null,selBuf=null,bgField=null){
   if(rgb.length!==w*h*3)throw Error("星层像素长度不符");
+  if(bgRgb&&bgRgb.length!==w*h*3)throw Error("背景像素长度不符");
+  if(selBuf&&selBuf.length!==w*h)throw Error("选区像素长度不符");
   let Y=new Float32Array(w*h),S=new Float32Array(w*h),V=new Float32Array(w*h);
-  for(let i=0,j=0;i<Y.length;i++,j+=3)Y[i]=(.24*rgb[j]+.52*rgb[j+1]+.24*rgb[j+2])/65535;
-  // Seven-pixel support suppresses isolated noise. Two passes retain sub-pixel centroids.
+  let BY=bgRgb?new Float32Array(w*h):null;
+  for(let i=0,j=0;i<Y.length;i++,j+=3){
+    Y[i]=(.24*rgb[j]+.52*rgb[j+1]+.24*rgb[j+2])/65535;
+    if(BY)BY[i]=(.24*bgRgb[j]+.52*bgRgb[j+1]+.24*bgRgb[j+2])/65535;
+  }
   for(let y=0;y<h;y++){
    let o=y*w,k=0;
-   for(let x=0;x<w;x++){k+=Y[o+x];if(x>=7)k-=Y[o+x-7];if(x>=6)V[o+x-3]=k/7}
+   for(let x=0;x<w;x++){k+=Y[o+x];if(x>=5)k-=Y[o+x-5];if(x>=4)V[o+x-2]=k/5}
   }
-  for(let x=3;x<w-3;x++){
-   let k=0;for(let i=x;i<w*h;i+=w){k+=V[i];if(i>=7*w)k-=V[i-7*w];if(i>=6*w)S[i-3*w]=k/7}
+  for(let x=2;x<w-2;x++){
+   let k=0;for(let i=x;i<w*h;i+=w){k+=V[i];if(i>=5*w)k-=V[i-5*w];if(i>=4*w)S[i-2*w]=k/5}
   }
   let stars=[];
   function samples(x,y,r,channel=-1){
@@ -27,12 +317,57 @@ const StarSoft = (()=>{
     }
     z.sort((a,b)=>a-b);return z;
   }
-  function med(x,y,r,c=-1,q=.5){let z=samples(x,y,r,c);return z.length>=10?z[Math.floor(q*z.length)]:0}
+  function qAt(z,q){return z.length>=10?z[Math.floor(q*z.length)]:0}
+  function med(x,y,r,c=-1,q=.5){return qAt(samples(x,y,r,c),q)}
+  const hasField=!BY&&bgField&&bgField.finalized;
+  function sampleBg(x,y,rRef,floor){
+    if(hasField){
+      const gx=left+x,gy=top+y;
+      return {
+        bg:sampleGrid(bgField.lum,bgField.gw,bgField.gh,bgField.w,bgField.h,gx,gy),
+        ha:sampleGrid(bgField.ha,bgField.gw,bgField.gh,bgField.w,bgField.h,gx,gy)
+      };
+    }
+    if(!BY)return {bg:0,ha:0};
+    const cleanY=[],allY=[],cleanR=[],cleanG=[],cleanB=[],allR=[],allG=[],allB=[];
+    const r1=Math.max(12,Math.min(48,2.8*rRef)),r2=Math.max(20,Math.min(64,4*rRef));
+    for(const rad of [r1,r2]){
+      for(const a of angles){
+        let u=Math.round(x+rad*a[0]),v=Math.round(y+rad*a[1]);
+        if(u<0||u>=w||v<0||v>=h)continue;
+        let idx=u+w*v,j=idx*3,bv=BY[idx];
+        let br=bgRgb[j]/65535,bg=bgRgb[j+1]/65535,bb=bgRgb[j+2]/65535;
+        allY.push(bv);allR.push(br);allG.push(bg);allB.push(bb);
+        if(Y[idx]<floor+.04){cleanY.push(bv);cleanR.push(br);cleanG.push(bg);cleanB.push(bb);}
+      }
+    }
+    const useClean=cleanY.length>=10;
+    const ay=useClean?cleanY:allY,ar=useClean?cleanR:allR,ag=useClean?cleanG:allG,ab=useClean?cleanB:allB;
+    if(ay.length<8)return {bg:0,ha:0};
+    ay.sort((a,b)=>a-b);ar.sort((a,b)=>a-b);ag.sort((a,b)=>a-b);ab.sort((a,b)=>a-b);
+    const q=useClean?.35:.20,k=Math.floor(q*ay.length);
+    return {bg:ay[k],ha:haFactor(ar[k],ag[k],ab[k])};
+  }
+  function sampleCrowd(x,y,rRef,floor){
+    let sum=0,cnt=0;
+    const r1=Math.max(14,Math.min(44,2.5*rRef)),r2=Math.max(24,Math.min(62,3.8*rRef));
+    for(const rad of [r1,r2]){
+      for(const a of angles){
+        let u=Math.round(x+rad*a[0]),v=Math.round(y+rad*a[1]);
+        if(u<0||u>=w||v<0||v>=h)continue;
+        let ex=Y[u+w*v]-floor;
+        if(ex>.025)sum+=Math.min(1,ex);
+        cnt++;
+      }
+    }
+    return cnt?sum/cnt:0;
+  }
   function fit(X,T,peak){
     let x=X,y=T;
-    // Resist clipped centres by refining the centroid on successively larger supports.
-    let floor=med(x,y,28,-1,.29);
-    if(peak-floor<.09)return;
+    let floor=med(x,y,28,-1,.18);
+    let pre=(BY||hasField)?sampleBg(x,y,6,floor):{bg:0,ha:0};
+    let minDiff=pre.bg>.15?.055:.09;
+    if(peak-floor<minDiff)return;
     for(const k of [7,11,16,20]){
      let u=0,v=0,s=0;const a=Math.round(x),b=Math.round(y);
      const low=floor+.36*(peak-floor);
@@ -47,9 +382,11 @@ const StarSoft = (()=>{
      if(k>=7&&med(x,y,k*.69)<floor+.31*(peak-floor))break;
     }
     if(Math.hypot(x-X,y-T)>18||Math.min(x,y,w-1-x,h-1-y)<3)return;
-    floor=med(x,y,42,-1,.3);
+    floor=med(x,y,42,-1,.18);
     let center=med(x,y,1),p=center-floor;
-    if(p<.145||p<.7*(peak-floor))return;
+    let est=(BY||hasField)?sampleBg(x,y,6,floor):{bg:0,ha:0};
+    let minP=.145*Math.max(.45,1-.85*est.bg);
+    if(p<minP||p<.65*(peak-floor))return;
     const half=floor+.5*p;
     let last=center,r=0;
     for(let i=2;i<=28;i++){
@@ -57,33 +394,49 @@ const StarSoft = (()=>{
      if(m<=half){r=i-1+clip((last-half)/Math.max(.0001,last-m));break}
      last=m;
     }
-    if(r<2.12||r>26)return;
-    // Reject narrow trails, steps in the background, diffuse knots and low-coverage arcs.
+    if(r<1.65||r>26)return;
     let inner=samples(x,y,.71*r),outer=samples(x,y,1.65*r);
-    if(inner.length<17||outer.length<15||inner[Math.floor(inner.length*.2)]<floor+.32*p||outer[Math.floor(.68*outer.length)]>floor+.56*p)return;
+    if(inner.length<17||outer.length<15||inner[Math.floor(inner.length*.2)]<floor+.32*p||outer[Math.floor(.56*outer.length)]>floor+.54*p)return;
+    const bgInfo=(BY||hasField)?sampleBg(x,y,r,floor):{bg:0,ha:0};
+    const bg=bgInfo.bg,ha=bgInfo.ha;
+    const crowd=sampleCrowd(x,y,r,floor);
     const score=r*Math.pow(p,.85);
-    if(score<1.35)return;
-    let ext=Math.max(0,(.6*med(x,y,2*r,-1,.4)+.4*med(x,y,2.7*r,-1,.4)-med(x,y,Math.min(68,4*r),-1,.25))/p);
-    // Robust per-channel measures in the post-colour shoulder. Exclude clipped white.
-    let rgbSum=[0,0,0],weight=0;
-    for(const m of [.83,1,1.15,1.31,1.51]){
-      const z=[0,1,2].map(c=>Math.max(0,med(x,y,m*r,c,.46)-med(x,y,Math.min(68,4*r),c,.25)));
+    const pMax=Math.min(1,p/Math.max(.28,1-Math.min(.72,2*bg)));
+    const scoreMax=r*Math.pow(pMax,.85)*(1+.33*Math.min(.75,bg));
+    if(scoreMax<1.25)return;
+    // Azimuthally symmetric halo test resists clumpy Milky Way neighbors.
+    const rFar=Math.min(72,Math.max(28,4*r));
+    const far=med(x,y,rFar,-1,.18);
+    const s1=samples(x,y,Math.min(60,2*r)),s2=samples(x,y,Math.min(68,2.7*r));
+    const e1Low=Math.max(0,qAt(s1,.22)-far),e1Hi=Math.max(0,qAt(s1,.72)-far);
+    const e2Low=Math.max(0,qAt(s2,.22)-far),e2Hi=Math.max(0,qAt(s2,.72)-far);
+    const sym1=e1Hi>1e-4?clip(e1Low/(.65*e1Hi+1e-4)):1;
+    const sym2=e2Hi>1e-4?clip(e2Low/(.65*e2Hi+1e-4)):1;
+    const ext=Math.max(0,(.6*e1Low*sym1+.4*e2Low*sym2)/Math.max(p,.12));
+    // Robust per-channel color sampling with clipped-core tolerance.
+    let rgbSum=[0,0,0],weight=0,maxHi=0;
+    for(const m of [.75,.90,1.05,1.22,1.42,1.68,1.98]){
+      const z=[0,1,2].map(c=>Math.max(0,med(x,y,m*r,c,.40)-med(x,y,rFar,c,.18)));
       let hi=Math.max(...z);
-      if(hi<.025||hi>.965)continue;
-      const k=smooth(.03,.21,hi)*(1-smooth(.70,.965,hi));
+      if(hi>maxHi)maxHi=hi;
+      if(hi<.02||hi>.98)continue;
+      const k=smooth(.025,.20,hi)*(1-smooth(.74,.98,hi));
       for(let c=0;c<3;c++)rgbSum[c]+=k*z[c]/hi;weight+=k;
     }
     let color=weight>.05?rgbSum.map(val=>.12+.88*val/weight):[1,1,1];
     const mx=Math.max(...color);color=color.map(c=>clip(c/mx));
     const chroma=1-Math.min(...color);
-    const reliability=weight>.05?.62+.38*smooth(.025,.32,chroma):.34;
-    stars.push({x:left+x,y:top+y,r,p,score,ext,color,reliability})
+    const reliability=weight>.05?.62+.38*smooth(.025,.32,chroma):(p>.65||maxHi>.94?.68:.38);
+    const sel=selBuf?selBuf[Math.round(y)*w+Math.round(x)]/255:1;
+    stars.push({x:left+x,y:top+y,r,p,score,ext,color,reliability,bg,ha,bgGrad:0,crowd,sel})
   }
   const y0=Math.max(5,box.y-top),y1=Math.min(h-5,box.y+box.h-top);
   const x0=Math.max(5,box.x-left),x1=Math.min(w-5,box.x+box.w-left);
   for(let y=y0;y<y1;y++) lo:for(let x=x0;x<x1;x++){
    const i=y*w+x,q=S[i];
-   if(q<.119||q<S[i-1]||q<=S[i+1]||q<S[i-w]||q<=S[i+w])continue;
+   const bgPx=BY?(BY[i]-Y[i]):(hasField?sampleGrid(bgField.lum,bgField.gw,bgField.gh,bgField.w,bgField.h,left+x,top+y):0);
+   const qMin=bgPx>.10?.068:.119;
+   if(q<qMin||q<S[i-1]||q<=S[i+1]||q<S[i-w]||q<=S[i+w])continue;
    for(let b=-4;b<=4;b++)for(let a=-4;a<=4;a++){
      let k=i+b*w+a;
      if(S[k]>q||S[k]===q&&k>i)continue lo;
@@ -92,10 +445,24 @@ const StarSoft = (()=>{
   }
   return stars;
  }
- function choose(stars,threshold=4){
-   const list=stars.slice().sort((a,b)=>b.score*b.p-a.score*a.p||a.y-b.y||a.x-b.x);
+ function choose(stars,optOrThreshold=4){
+   const opt=typeof optOrThreshold==='number'?{threshold:optOrThreshold}:(optOrThreshold||{});
+   const threshold=opt.threshold===undefined?4:opt.threshold;
+   const scored=[];
+   for(const s of stars){
+     const c=starComp(s,opt);
+     if(c.haKeep<.15)continue;
+     if(c.scoreEff>threshold){
+       scored.push(Object.assign({},s,{
+         pEff:c.pEff,scoreEff:c.scoreEff,bgEff:c.bg,bgWeight:c.eff,bgLvl:c.lvl,
+         screenGain:c.screenGain,rangeScale:c.rangeScale,haKeep:c.haKeep,
+         select:smooth(threshold,threshold*1.8,c.scoreEff)
+       }));
+     }
+   }
+   scored.sort((a,b)=>b.scoreEff-a.scoreEff||b.pEff-a.pEff||a.y-b.y||a.x-b.x);
    const out=[],grid=new Map();
-   for(let s of list){
+   for(let s of scored){
      let i=Math.floor(s.x/64),j=Math.floor(s.y/64),min=1e6;
      for(let v=j-1;v<=j+1;v++)for(let u=i-1;u<=i+1;u++){
        for(let k of grid.get(u+','+v)||[]){
@@ -106,17 +473,17 @@ const StarSoft = (()=>{
      if(min<.91)continue;
      const key=i+','+j;
      if(!grid.has(key))grid.set(key,[]);
-     const a=Object.assign({},s,{select:smooth(threshold,threshold*1.8,s.score)});
-     grid.get(key).push(a);out.push(a)
-   }return out.filter(s=>s.score>threshold).sort((a,b)=>b.score-a.score||a.y-b.y||a.x-b.x);
+     grid.get(key).push(s);out.push(s);
+   }
+   return out;
  }
  function shape(x,model){
    if(model==='gaussian')return Math.exp(-.5*(x/1.52)**2);
    if(model==='multi')return .69*Math.exp(-.5*(x/1.02)**2)+.25*Math.exp(-.5*(x/1.98)**2)+.06*Math.exp(-.5*(x/3.32)**2);
    return Math.pow(1+(x/2.50)**2,-2.55);
  }
- function raw(t,range,model){
-    return smooth(.45,.98,t)*shape(t/range,model)*(1-smooth(5.2,6.2,t/range));
+ function raw(t,range,model,innerHi=.98){
+    return smooth(.45,innerHi,t)*shape(t/range,model)*(1-smooth(5.2,6.2,t/range));
  }
  function norm(range,model){
    if(model==='moffat')return 1;
@@ -127,37 +494,54 @@ const StarSoft = (()=>{
  }
  function paint(stars,box,options={}){
    const {x,y,w,h}=box;
-   const amount=options.amount===undefined?1:options.amount,range=options.range||1,model=options.model||'moffat';
-   const k=norm(range,model);
-   let rgb=new Uint16Array(3*w*h),touched=false;
+   const amount=options.amount===undefined?1:options.amount,baseRange=options.range||1,model=options.model||'moffat';
+   const acc=new Float32Array(3*w*h);
+   const coreMeta=[];
+   let touched=false;
    for(const s of stars){
+     const range=baseRange*(s.rangeScale===undefined?1:s.rangeScale);
      const r=s.r,R=r*range*6.2;
      const u=s.x-x,v=s.y-y;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
-     const a=amount*.16*k*s.select*s.reliability*(.58+.42*s.p)*(1-.84*smooth(.032,.225,s.ext));
+     const k=norm(range,model);
+     const pUse=s.pEff===undefined?s.p:s.pEff;
+     const gUse=s.screenGain===undefined?1:s.screenGain;
+     const haKeep=s.haKeep===undefined?(1-clip(s.ha||0)):s.haKeep;
+     const a=amount*.16*k*s.select*s.reliability*(.58+.42*pUse)*gUse*haKeep*(1-.84*smooth(.032,.225,s.ext));
      if(a<=0)continue;
+     // Adaptively soften inner core transition at high intensity (400%-500% / high gain) to prevent core rings.
+     const hiAmt=smooth(.30,1.40,a);
+     const innerHi=.98+.62*hiAmt;
+     const coreEnd=.72+.46*hiAmt;
+     coreMeta.push({s,coreEnd});
      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
       let yy=(j-v)*(j-v);
       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
        let d2=(i-u)*(i-u)+yy;
        if(d2>R*R||d2<.2025*r*r)continue;
-       const z=a*raw(Math.sqrt(d2)/r,range,model);
+       const z=a*raw(Math.sqrt(d2)/r,range,model,innerHi);
        if(z<.5/65535)continue;
        let b=(i+w*j)*3;touched=true;
-       // Roll off high intensities before tinting, retaining the original RGB ratios.
-       const gain=z<=.32?z:.32+.38*(1-Math.exp(- (z-.32)/.38));
-       for(let c=0;c<3;c++)rgb[b+c]=Math.max(rgb[b+c],Math.round(65535*gain*s.color[c]));
+       // Smooth intensity roll-off preserving RGB hue ratios without bright ring overshoots.
+       const gain=z<=.28?z:.28+.34*(1-Math.exp(-(z-.28)/.34));
+       for(let c=0;c<3;c++){
+         const val=gain*s.color[c];
+         acc[b+c]=1-(1-acc[b+c])*(1-val);
+       }
       }
      }
    }
-   // Shared hard stop at every selected core, including close pairs.
-   if(touched)for(const s of stars){
-     let r=.72*s.r,u=s.x-x,v=s.y-y;
+   if(touched)for(const {s,coreEnd} of coreMeta){
+     let r=coreEnd*s.r,u=s.x-x,v=s.y-y;
      if(u+r<0||v+r<0||u-r>=w||v-r>=h)continue;
      for(let j=Math.max(0,Math.ceil(v-r));j<=Math.min(h-1,v+r);j++)for(let i=Math.max(0,Math.ceil(u-r));i<=Math.min(w-1,u+r);i++){
-       const z=smooth(.45,.72,Math.hypot(i-u,j-v)/s.r);
-       if(z<1)for(let c=0,b=(j*w+i)*3;c<3;c++)rgb[b+c]=Math.round(rgb[b+c]*z)
+       const z=smooth(.45,coreEnd,Math.hypot(i-u,j-v)/s.r);
+       if(z<1)for(let c=0,b=(j*w+i)*3;c<3;c++)acc[b+c]*=z;
      }
+   }
+   const rgb=new Uint16Array(3*w*h);
+   if(touched){
+     for(let i=0;i<rgb.length;i++)rgb[i]=Math.min(65535,Math.round(65535*acc[i]));
    }
    return {rgb,touched}
  }
@@ -168,6 +552,10 @@ const StarSoft = (()=>{
    const x=Math.max(0,box.x-pad),y=Math.max(0,box.y-pad);
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
- return {scan,choose,paint,tiles,bounds};
+ return {
+   PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
+   levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
+   resolvePreset,suggestPreset,starComp,scan,choose,paint,tiles,bounds
+ };
 })();
 module.exports=StarSoft;
