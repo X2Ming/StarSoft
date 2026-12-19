@@ -100,7 +100,10 @@ $upia = Find-UPIA
 if ($upia -and (Test-Path $ccxPath)) {
   Write-Host "[步骤 1] 使用 Adobe 官方插件管理器 (UPIA) 安装 $version ..." -ForegroundColor Cyan
   Write-Host "  UPIA 路径: $upia"
-  & $upia /remove "$pluginName" 2>&1 | Out-Null
+  for ($rmTry = 0; $rmTry -lt 5; $rmTry++) {
+    & $upia /remove "$pluginName" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { break }
+  }
   $out = & $upia /install "$ccxPath" 2>&1
   $code = $LASTEXITCODE
   foreach ($line in $out) { Write-Host "  $line" }

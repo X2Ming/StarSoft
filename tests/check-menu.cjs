@@ -420,6 +420,22 @@ assert.equal(typeof starSoftCmd, 'function');
   }
   assert.equal(disposed,2);
   assert.equal((await follow(sampleSrc,[pts[0]],samples)).length,0);
+  // Sparse/cropped sourceBounds & empty black tile handling in followBoostMask (real PS UXP behavior!)
+  const sparseSrc={w:1024,h:512,doc:{id:89},boostGroup:{id:32}};
+  const sparsePts=[
+    {x:40,y:40,select:.8},    // inside tile 0 cropped painted box
+    {x:400,y:400,select:.9},  // inside tile 0 outside cropped painted box -> must become 0!
+    {x:700,y:100,select:1.0}  // inside tile 1 completely black (empty imageData) -> must become 0!
+  ];
+  let sparseDisp=0;
+  ps.imaging.getLayerMask=async({sourceBounds:b})=>{
+    if(b.left>=512)return {sourceBounds:{left:512,top:0,width:0,height:0},imageData:{width:0,height:0,componentSize:16,components:1,getData:async()=>new Uint16Array(0),dispose(){sparseDisp++}}};
+    const sub=new Uint16Array(50*50);sub[20*50+20]=65535;
+    return {sourceBounds:{left:20,top:20,width:50,height:50},imageData:{width:50,height:50,componentSize:16,components:1,getData:async()=>sub,dispose(){sparseDisp++}}};
+  };
+  const spOut=await follow(sparseSrc,sparsePts,new Map());
+  assert.equal(spOut.length,1,'cropped/empty tiles must not throw and must keep only painted star');
+  assert.equal(spOut[0].x,40);assert.ok(Math.abs(spOut[0].select-.8)<1e-5);assert.equal(sparseDisp,2);
   delete ps.imaging.getLayerMask;
   await starSoftCmd();
   assert.equal(alerts.length, 1);
@@ -730,9 +746,72 @@ assert.equal(typeof starSoftCmd, 'function');
   assert.equal(maskWrites[0].imageData.buf[160*1024+240],Math.round(.55*65535));
   E.scan=scan;
   assert.equal(backup.visible,false);
+  // Verify 0.5.3 fixes: fresh raw star layer defaults to Step 1; followMask works in Classic mode; selectBrush tolerates hardness fail; Step 1->3 reuses bgField!
+  doc.layers=[star,starlessLayer];doc.activeLayers=[star];star.visible=true;star.parent=null;
+  let step1Default=false;
+  api.rawStepTest=async(src,data)=>{
+    const nodes={},wait=()=>new Promise(r=>setTimeout(r,15));
+    api.document={body:{appendChild(){}},createElement:()=>({
+      set innerHTML(html){
+        for(const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)){
+          const id=tag.match(/ id="([^"]+)"/)[1];
+          nodes[id]={style:{},checked:tag.includes(' checked'),value:(tag.match(/ value="([^"]+)"/)||[])[1],addEventListener(k,f){this[k]=f}};
+        }
+      },querySelector:q=>nodes[q.slice(1)],remove(){},close(){},
+      async uxpShowModal(){await wait();step1Default=(nodes.pane1.style.display==='flex');nodes.cancel.click();}
+    })};
+    return await realDialog(src,data);
+  };
+  vm.runInNewContext('unifiedDialog=rawStepTest;',api);
+  await starSoftCmd();assert.equal(step1Default,true,'fresh raw single star layer must default to Step 1');
+  // Test followMask enabled for Classic model when boostGroup is visible + selectBrush hardness tolerance
+  const selectBrushFn=vm.runInNewContext('selectBrush',api);
+  ps.action.batchPlay=async([cmd])=>cmd._obj==='set'&&cmd._target&&cmd._target[0]._ref==='brush'?[{_obj:'error'}]:[{}];
+  await selectBrushFn(boostGrp); // must NOT throw when brush hardness set fails
+  ps.action.batchPlay=async()=>[{hasUserMask:false}];
+  boostGrp.visible=true;doc.layers=[boostGrp,grp1,starlessLayer];doc.activeLayers=[boostGrp];
+  let classicFollowed=false;
+  ps.imaging.getLayerMask=async({sourceBounds:b})=>{
+    const a=new Uint16Array(b.width*b.height);a.fill(65535);
+    return {sourceBounds:b,imageData:{width:b.width,height:b.height,componentSize:16,components:1,getData:async()=>a,dispose(){}}};
+  };
+  api.classicFollowTest=async(src,data)=>{
+    const nodes={},wait=()=>new Promise(r=>setTimeout(r,15));
+    api.document={body:{appendChild(){}},createElement:()=>({
+      set innerHTML(html){
+        for(const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)){
+          const id=tag.match(/ id="([^"]+)"/)[1];
+          nodes[id]={style:{},checked:tag.includes(' checked'),value:(tag.match(/ value="([^"]+)"/)||[])[1],addEventListener(k,f){this[k]=f}};
+        }
+      },querySelector:q=>nodes[q.slice(1)],remove(){},close(){},
+      async uxpShowModal(){
+        await wait();
+        assert.equal(nodes.pane3.style.display,'flex','boostGroup defaults to Step 3');
+        assert.equal(nodes.followBox.style.display,'block','followMask visible even in Classic model');
+        nodes.followMask.checked=true;nodes.followMask.change();await wait();
+        nodes.apply.click();
+      }
+    })};
+    const r=await realDialog(src,data);classicFollowed=Boolean(r&&r.opt.model==='moffat'&&r.opt.followMask);return null;
+  };
+  vm.runInNewContext('unifiedDialog=classicFollowTest;',api);
+  await starSoftCmd();assert.equal(classicFollowed,true,'followMask must work in Classic mode too');
+  delete ps.imaging.getLayerMask;
+  // Test Step 1 -> Step 3 bgField reuse (no Pass 1 repeat!)
+  const origFinal=E.finalizeBgField;let bgFinals=0;
+  E.finalizeBgField=f=>{bgFinals++;return origFinal(f)};
+  doc.layers=[grp1,starlessLayer];doc.activeLayers=[grp1];
+  api.reuseBgTest=async(src,data)=>{
+    await data.load(true);assert.equal(bgFinals,1);
+    await data.load(false);assert.equal(bgFinals,1,'Step 1 -> Step 3 must reuse finalized bgField without re-running Pass 1');
+    return null;
+  };
+  vm.runInNewContext('unifiedDialog=reuseBgTest;',api);
+  await starSoftCmd();E.finalizeBgField=origFinal;
+
   maskWrites=[];ps.action.batchPlay=async()=>[{hasUserMask:true}];
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
-  console.log('PASS 0.5.2 · manual zero scan, black mask, radial dabs, previews, groups, rollback, optical shoulders', at(254),at(1010),at(1038));
+  console.log('PASS 0.5.3 · sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

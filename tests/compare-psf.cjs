@@ -27,7 +27,7 @@ const pts=[[3658.22,1761.4],[1557.24,457.6],[4536.9,161.15],[1794.89,1204.61],[1
 let f=E.createBgField(W,H,256);for(const b of E.tiles(W,H))E.accumulateBgField(f,tile('bg',b),null,b.x,b.y,b.w,b.h,b);
 E.finalizeBgField(f);
 const opts={...E.PRESETS.auto,bgBlack:.3611474180575783,bgWhite:.5743399141443942,threshold:4,range:1.25,amount:2.4,far:.28,tint:.95,model:'moffat'};
-console.log('x,y,beta,base_px,classic_px,psf_px,psf_change_pct,peak_change,base_2r,classic_2r,psf_2r,relative_energy');
+console.log('x,y,beta,base_px,classic_px,psf_px,psf_change_pct,peak_change,base_2r,classic_2r,psf_2r,relative_energy,dip_500');
 for(const [cx,cy] of pts){
 const b={x:Math.round(cx)-150,y:Math.round(cy)-150,w:301,h:301};
 const src=demo(tile('pair',b),301,301),bg=tile('bg',b);
@@ -46,10 +46,11 @@ function profile(range,amt,model="moffat"){
  const at=(x,yc)=>{let a=Math.floor(x),d=x-a,l=Math.floor(yc),v=yc-l,j=l*301+a;return (1-v)*((1-d)*y[j]+d*y[j+1])+v*((1-d)*y[j+301]+d*y[j+302]);};
  const rs=[];for(let i=0;i<=320;i++)rs.push(q(Array.from({length:72},(_,k)=>at(s.x-b.x+i*.25*Math.cos(k*Math.PI/36),s.y-b.y+i*.25*Math.sin(k*Math.PI/36)))));
  const half=rs[0]*.5,k=rs.findIndex(x=>x<=half);
- return {fwhm:(k-1+(rs[k-1]-half)/(rs[k-1]-rs[k]))*.5,peak:rs[0],area:rgb.reduce((a,b)=>a+b,0),p2:rs[Math.round(s.r*8)]};
+ let mn=9,dip=0;for(let i=Math.round(s.r*2);i<=Math.min(rs.length-1,Math.round(s.r*12));i++){if(rs[i]<mn)mn=rs[i];if(rs[i]-mn>dip)dip=rs[i]-mn;}
+ return {fwhm:(k-1+(rs[k-1]-half)/(rs[k-1]-rs[k]))*.5,peak:rs[0],area:rgb.reduce((a,b)=>a+b,0),p2:rs[Math.round(s.r*8)],dip};
 }
-const a=profile(1.25,0),d=profile(1.25,2.4),n=profile(1.25,2.4,'psf');
-assert.ok(Math.abs(n.fwhm/a.fwhm-1)<.001 && n.peak===a.peak && n.p2>a.p2,'PSF regression at '+cx);
-console.log([cx,cy,E.fitWing(s),a.fwhm,d.fwhm,n.fwhm,(n.fwhm/a.fwhm-1)*100,n.peak-a.peak,a.p2,d.p2,n.p2,n.area/d.area].map(v=>v.toFixed(3)).join(','));
+const a=profile(1.25,0),d=profile(1.25,2.4),n=profile(1.25,2.4,'psf'),n5=profile(2.0,5.0,'psf');
+assert.ok(n.fwhm<d.fwhm && n.fwhm/a.fwhm<1.08 && n.peak===a.peak && n.p2>a.p2 && n.dip<.01 && n5.dip<.01,'PSF regression at '+cx);
+console.log([cx,cy,E.fitWing(s),a.fwhm,d.fwhm,n.fwhm,(n.fwhm/a.fwhm-1)*100,n.peak-a.peak,a.p2,d.p2,n.p2,n.area/d.area,n5.dip].map(v=>v.toFixed(3)).join(','));
 }
 for(const f of Object.values(fd))fs.closeSync(f);

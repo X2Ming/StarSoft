@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.5.2 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.5.3 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -553,21 +553,30 @@ const StarSoft = (()=>{
      const u=s.x-x,v=s.y-y;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
      const beta=adaptive?fitWing(s):12;
-     const target=Math.min(5,1.08+1.02/Math.pow(range,1.7));
-     const peak=s.pEff===undefined?s.p:s.pEff;
+     const adaptW=adaptive?(.20+.80*smooth(1.25,4.5,beta)):1;
+     const peakBase=s.p;
+     const peak=s.pEff===undefined?peakBase:Math.min(peakBase*1.32,s.pEff);
      const keep=s.haKeep===undefined?1-clip(s.ha||0):s.haKeep;
-     const amp=amount*.32*s.select*s.reliability*peak*keep*(s.screenGain||1);
-     if(!(amp>0))continue;
+     const extAtten=adaptive?(1-.45*smooth(.06,.28,s.ext||0)):(1-.84*smooth(.032,.225,s.ext||0));
+     // Compress drive BEFORE multiplying the radial profile so high strength stays steep, luminous, and free of flat rings.
+     const drive=amount*.20*s.select*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
+     if(!(drive>0)||!(peak>0))continue;
+     const hiAmt=smooth(.28,1.15,drive);
+     const knee=lock?.25:.31,span=lock?.33:.40;
+     const effAmp=(drive<=knee?drive:knee+span*(1-Math.exp(-(drive-knee)/span)))*peak;
      const color=s.color.map(c=>1-tint*(1-c));
-     // Only add missing wings. Leave a small response for already broad profiles.
-     // Cap added light even at 500% to avoid a new maximum in the shoulder.
+     // Crisp steep Moffat optics (~15:1 near/far ratio): melts star edge smoothly without muddy gray fog or black gaps.
+     const coreIn=lock?.52:.40,coreOut=lock?(1.24+.34*hiAmt):(.90+.28*hiAmt);
+     const s1=2.10*range,s2=3.35*range,w2=.18+.06*hiAmt;
      const lut=new Float32Array(Math.ceil(6.2*range*64)+2);
      for(let k=0;k<lut.length;k++){
        const t=k/64;
-       const wanted=wing(t,target),existing=wing(t,beta);
-       const residual=.92*Math.max(0,wanted-existing)+.08*wanted;
-       const taper=1-smooth(.74,1,t/(6.2*range));
-       lut[k]=Math.min(amp*residual,.32*peak)*taper;
+       if(t<=coreIn)continue;
+       const p1=Math.pow(1+(t/s1)*(t/s1),-2.75);
+       const p2=Math.pow(1+(t/s2)*(t/s2),-2.05);
+       const prof=(1-w2)*p1+w2*p2;
+       const taper=1-smooth(.75,1,t/(6.2*range));
+       lut[k]=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
      }
      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
        const dy2=(j-v)*(j-v);
@@ -575,18 +584,22 @@ const StarSoft = (()=>{
          const d2=(i-u)*(i-u)+dy2;if(d2>=R*R)continue;
          const t=Math.sqrt(d2)/s.r*64,k=Math.floor(t);
          const gain=lut[k]+(t-k)*(lut[k+1]-lut[k]);
+         if(gain<=0)continue;
          for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]+=(1-acc[b+c])*gain*color[c];
        }
      }
    }
-   // Protect the combined result, including spill from adjacent selected stars.
+   // Protect bright selected inner cores (<=0.82r) from neighbor halo spill without carving the 1.0r..1.4r shoulder.
    for(const s of stars){
-     const u=s.x-x,v=s.y-y,r=s.r,outer=lock?1.65:1.04,R=r*outer;
+     const selW=clip(s.select===undefined?1:s.select);
+     if(selW<=0)continue;
+     const u=s.x-x,v=s.y-y,r=s.r,inner=lock?.52:.40,outer=lock?.85:.64,R=r*outer;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
        for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
-         const z=smooth(lock?1.10:.48,outer,Math.hypot(i-u,j-v)/r);
-         for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]*=z;
+         const z=smooth(inner,outer,Math.hypot(i-u,j-v)/r);
+         const keepHalo=1-selW*(1-z);
+         if(keepHalo<1)for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]*=keepHalo;
        }
      }
    }
