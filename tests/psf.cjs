@@ -1,0 +1,33 @@
+'use strict';
+const assert=require('node:assert/strict');
+const E=require('../plugin/engine.js');
+const star={x:75,y:70,r:8,p:.92,color:[.55,.8,1],select:1,reliability:1,ext:0};
+const B={x:0,y:0,w:150,h:140},opt={model:'psf',range:1.25,amount:2.4,tint:1};
+const draw=(o={},s=[star],box=B)=>E.paint(s,box,{...opt,...o}).rgb;
+const at=(a,x,y=70,c=2)=>a[(y*150+x)*3+c];
+const energy=a=>a.reduce((u,v)=>u+v,0);
+const v=draw();
+assert.ok(energy(v)>0);
+assert.equal(energy(draw({amount:0})),0);
+assert.ok(energy(draw({range:2}))>energy(v));
+assert.ok(energy(draw({amount:5}))>energy(v));
+assert.ok(energy(draw({amount:1}))<energy(v));
+assert.ok(Math.abs(at(v,91,70,0)/at(v,91)-.55)<.002);
+assert.equal(at(draw({tint:0}),91,70,0),at(v,91));
+assert.equal(at(v,83),0);
+assert.ok(at(draw({lockCore:false}),83)>0);
+const profile=b=>[1.5,2,2.7].map(t=>Math.pow(1+Math.expm1(Math.LN2/b)*t*t,-b));
+const broad={...star,wingSamples:profile(1.45)};
+assert.equal(E.fitWing(broad),1.45);
+assert.ok(energy(draw({},[broad]))<.4*energy(v));
+const fixed=draw({adaptive:false});
+assert.ok(draw({adaptive:false},[broad]).every((v,i)=>v===fixed[i]));
+assert.deepEqual(E.paint([star],B,{}).rgb,E.paint([star],B,{model:'moffat'}).rgb);
+const pair=[star,{...broad,x:94.3,y:69.9}];
+const full=draw({amount:5,range:2},pair);
+for(let k=-8;k<=8;k++)assert.equal(at(full,75+k),0);
+for(const [x,w] of [[0,84],[84,66]]){
+ const half=draw({amount:5,range:2},pair,{...B,x,w});
+ for(let j=0;j<B.h;j++)assert.deepEqual(half.subarray(3*j*w,3*(j+1)*w),full.subarray(3*(150*j+x),3*(150*j+x+w)));
+}
+console.log('PASS PSF · core, wings, tint, adaptive attenuation, intensity, overlap, seams');

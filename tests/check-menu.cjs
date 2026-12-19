@@ -400,6 +400,27 @@ const starSoftCmd = hooks.commands.starSoft;
 assert.equal(typeof starSoftCmd, 'function');
 
 (async () => {
+  // Step 3 follows centers only, keeping unclipped wings across brush boundaries.
+  const follow=vm.runInNewContext('followBoostMask',api);
+  const sampleSrc={w:513,h:4,doc:{id:88},boostGroup:{id:31}};
+  const pts=[{x:1,y:1,select:.9},{x:510.9,y:2,select:.7},{x:512,y:3,select:.5}];
+  let disposed=0;
+  ps.imaging.getLayerMask=async({sourceBounds:b,layerID})=>{
+    assert.equal(layerID,31);
+    const a=b.left?new Uint8Array(4):new Uint16Array(2048);
+    if(b.left)a[3]=255;else a[1535]=32768;
+    return {sourceBounds:b,imageData:{width:b.width,height:b.height,componentSize:b.left?8:16,components:1,
+      getData:async()=>a,dispose(){disposed++}}};
+  };
+  const samples=new Map();
+  for(let i=0;i<2;i++){
+    const result=await follow(sampleSrc,pts,samples);
+    assert.equal(result.length,2);assert.ok(Math.abs(result[0].select-.35)<1e-5);
+    assert.equal(result[1].select,.5);assert.equal(pts[1].select,.7);
+  }
+  assert.equal(disposed,2);
+  assert.equal((await follow(sampleSrc,[pts[0]],samples)).length,0);
+  delete ps.imaging.getLayerMask;
   await starSoftCmd();
   assert.equal(alerts.length, 1);
   assert.ok(alerts.pop().includes('请先打开'));
@@ -677,7 +698,20 @@ assert.equal(typeof starSoftCmd, 'function');
         assert.equal(scans,0);assert.ok(!nodes.apply.disabled,nodes.status.textContent);
         if(auto){
           nodes.autoDab.click();await wait();assert.ok(scans>0);assert.ok(nodes.bpv.src,nodes.status.textContent);
-          for(const k of [1,3,2]){nodes['st'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
+          for(const k of [1,3,2]){
+            nodes['st'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent);
+            if(k===3){
+              const before=scans;
+              nodes.psf.click();await wait();
+              assert.equal(nodes.farBox.style.display,'none');
+              assert.equal(nodes.psfOptions.style.display,'block');
+              assert.ok(nodes.spot.src,nodes.status.textContent);
+              for(const id of ['v3_solo','v3_off','v3_on','classic']){
+                nodes[id].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)
+              }
+              assert.equal(nodes.psfOptions.style.display,'none');assert.equal(scans,before);
+            }
+          }
           for(const k of ['before','mask','fx']){nodes['v2_'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
           nodes.bgra.value=55;nodes.bgra.input();await wait();
           assert.match(nodes.bgralabel.textContent,/55/);
@@ -700,5 +734,5 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
-  console.log('PASS 0.5.1 · manual zero scan, black mask, radial dabs, previews, groups, rollback, optical shoulders', at(254),at(1010),at(1038));
+  console.log('PASS 0.5.2 · manual zero scan, black mask, radial dabs, previews, groups, rollback, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

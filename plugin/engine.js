@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.5.1 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.5.2 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -462,7 +462,8 @@ const StarSoft = (()=>{
     const chroma=1-Math.min(...color);
     const reliability=weight>.05?.62+.38*smooth(.025,.32,chroma):(p>.65||maxHi>.94?.68:.38);
     const sel=selBuf?selBuf[Math.round(y)*w+Math.round(x)]/255:1;
-    stars.push({x:left+x,y:top+y,r,p,score,flux,ecc,snr,fwhm,floor,ext,color,reliability,bg,ha,bgGrad:0,crowd,sel})
+    const wingSamples=[med(x,y,r*1.5,-1,.35),qAt(s1,.35),qAt(s2,.35)].map(v=>clip((v-far)/Math.max(p,.12)));
+    stars.push({x:left+x,y:top+y,r,p,score,flux,ecc,snr,fwhm,floor,ext,wingSamples,color,reliability,bg,ha,bgGrad:0,crowd,sel})
   }
   const y0=Math.max(5,box.y-top),y1=Math.min(h-5,box.y+box.h-top);
   const x0=Math.max(5,box.x-left),x1=Math.min(w-5,box.x+box.w-left);
@@ -526,7 +527,78 @@ const StarSoft = (()=>{
      let r=i*.01*range;a+=r*raw(r,range,'moffat');b+=r*raw(r,range,model)
    }return a/Math.max(b,.001)
  }
+ // Effective Moffat profile in the current star layer, not a linear camera PSF.
+ // t = radius / HWHM. Every candidate has the same half-maximum at t = 1.
+ function wing(t,beta){return Math.pow(1+Math.expm1(Math.LN2/beta)*t*t,-beta)}
+ function fitWing(s){
+   if(!s.wingSamples)return 8;
+   let best=Infinity,beta=8;
+   for(const b of [1.12,1.25,1.45,1.7,2,2.4,3,4,5.5,8,12,24]){
+     let err=0;
+     for(let i=0;i<3;i++){
+       const diff=wing([1.5,2,2.7][i],b)-s.wingSamples[i];
+       err+=diff*diff*[.6,1,1.5][i];
+     }
+     if(err<best){best=err;beta=b}
+   }
+   return beta
+ }
+ function paintPSF(stars,{x,y,w,h},opt){
+   const acc=new Float32Array(3*w*h),rgb=new Uint16Array(acc.length);
+   const amount=opt.amount===undefined?1:opt.amount,tint=opt.tint===undefined?1:clip(opt.tint);
+   const lock=opt.lockCore!==false,adaptive=opt.adaptive!==false;
+   if(amount<=0)return {rgb,touched:false};
+   for(const s of stars){
+     const range=(opt.range||1)*(s.rangeScale||1),R=6.2*range*s.r;
+     const u=s.x-x,v=s.y-y;
+     if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
+     const beta=adaptive?fitWing(s):12;
+     const target=Math.min(5,1.08+1.02/Math.pow(range,1.7));
+     const peak=s.pEff===undefined?s.p:s.pEff;
+     const keep=s.haKeep===undefined?1-clip(s.ha||0):s.haKeep;
+     const amp=amount*.32*s.select*s.reliability*peak*keep*(s.screenGain||1);
+     if(!(amp>0))continue;
+     const color=s.color.map(c=>1-tint*(1-c));
+     // Only add missing wings. Leave a small response for already broad profiles.
+     // Cap added light even at 500% to avoid a new maximum in the shoulder.
+     const lut=new Float32Array(Math.ceil(6.2*range*64)+2);
+     for(let k=0;k<lut.length;k++){
+       const t=k/64;
+       const wanted=wing(t,target),existing=wing(t,beta);
+       const residual=.92*Math.max(0,wanted-existing)+.08*wanted;
+       const taper=1-smooth(.74,1,t/(6.2*range));
+       lut[k]=Math.min(amp*residual,.32*peak)*taper;
+     }
+     for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+       const dy2=(j-v)*(j-v);
+       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+         const d2=(i-u)*(i-u)+dy2;if(d2>=R*R)continue;
+         const t=Math.sqrt(d2)/s.r*64,k=Math.floor(t);
+         const gain=lut[k]+(t-k)*(lut[k+1]-lut[k]);
+         for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]+=(1-acc[b+c])*gain*color[c];
+       }
+     }
+   }
+   // Protect the combined result, including spill from adjacent selected stars.
+   for(const s of stars){
+     const u=s.x-x,v=s.y-y,r=s.r,outer=lock?1.65:1.04,R=r*outer;
+     if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
+     for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+         const z=smooth(lock?1.10:.48,outer,Math.hypot(i-u,j-v)/r);
+         for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]*=z;
+       }
+     }
+   }
+   let touched=false;
+   for(let i=0;i<rgb.length;i++){
+     rgb[i]=Math.round(clip(acc[i])*65535);
+     if(rgb[i])touched=true;
+   }
+   return {rgb,touched}
+ }
  function paint(stars,box,options={}){
+   if(options.model==='psf')return paintPSF(stars,box,options);
    const {x,y,w,h}=box;
    const amount=options.amount===undefined?1:options.amount,baseRange=options.range||1,model=options.model||'moffat';
    const acc=new Float32Array(3*w*h);
@@ -651,7 +723,7 @@ const StarSoft = (()=>{
  return {
    protectRGB,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
-   resolvePreset,suggestPreset,starComp,scan,choose,paint,tiles,bounds,
+   resolvePreset,suggestPreset,starComp,scan,choose,fitWing,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };
 })();

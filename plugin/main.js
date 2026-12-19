@@ -1,7 +1,7 @@
 const StarSoft = require("./engine.js");
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.5.1';
+const VERSION='0.5.2';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
@@ -334,7 +334,7 @@ async function addLayer(src,ctx,stars,opt){
  let okay=false,output=null;
  try{
   const anchor=topAnchor||layer;
-  const name='星点柔焦 · #'+layer.id+' · '+stars.length+' 颗';
+  const name='星点柔焦 · #'+layer.id+' · '+stars.length+' 颗'+(opt.model==='psf'?' · PSF 星晕':'');
   const bm=blendConst(opt.blendMode||'screen');
   output=await doc.createLayer(C.LayerKind.NORMAL,{name,blendMode:bm,opacity:100});
   const siblings=()=>Array.from(anchor.parent?anchor.parent.layers:doc.layers);
@@ -652,6 +652,37 @@ async function withBoostHidden(src,fn){
  g.visible=false;
  try{return await fn()}finally{g.visible=true}
 }
+// Read painted coverage at star centers. Never clip the wing to the brush edge.
+async function followBoostMask(src,stars,cache){
+ const pending=new Map();
+ for(const s of stars){
+   const x=Math.min(src.w-1,Math.max(0,Math.round(s.x))),y=Math.min(src.h-1,Math.max(0,Math.round(s.y)));
+   const id=y*src.w+x;
+   if(cache.has(id))continue;
+   const left=x-x%512,top=y-y%512,key=top*src.w+left;
+   if(!pending.has(key))pending.set(key,{left,top,items:[]});
+   pending.get(key).items.push({x,y,id});
+ }
+ for(const {left,top,items} of pending.values()){
+   const width=Math.min(512,src.w-left),height=Math.min(512,src.h-top);
+   const {imageData:im,sourceBounds:b}=await imaging.getLayerMask({documentID:src.doc.id,layerID:src.boostGroup.id,kind:'user',sourceBounds:{left,top,width,height}});
+   check(im,'未找到强化组蒙版，请取消跟随。');
+   try{
+     const max=im.componentSize===16?65535:im.componentSize===8?255:0;
+     check(max&&im.components===1&&im.width===width&&im.height===height&&b&&b.left===left&&b.top===top,'强化组蒙版尺寸或位深不匹配。');
+     const a=await im.getData({fullRange:true});
+     check(a.length===width*height,'强化组蒙版读取不完整。');
+     for(const p of items)cache.set(p.id,a[(p.y-top)*width+p.x-left]/max);
+   }finally{im.dispose()}
+ }
+ const filtered=[];
+ for(const s of stars){
+   const x=Math.min(src.w-1,Math.max(0,Math.round(s.x))),y=Math.min(src.h-1,Math.max(0,Math.round(s.y)));
+   const w=cache.get(y*src.w+x);
+   if(w>0)filtered.push(Object.assign({},s,{select:s.select*w}));
+ }
+ return filtered
+}
 async function jpeg(src,raw,w,h){
  const im=await imaging.createImageDataFromBuffer(raw,{width:w,height:h,components:3,componentSize:8,chunky:true,colorSpace:'RGB',colorProfile:src.profile});
  try{return 'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})}finally{im.dispose()}
@@ -777,8 +808,14 @@ async function unifiedDialog(src,data){
    <sp-body size="XS" id="pos" style="margin-top:6px"></sp-body>
    <sp-body size="XS" id="bginfo" style="margin-top:2px"></sp-body>
    <div style="margin-top:4px"><sp-checkbox id="only">仅看星点层（临时隐藏银河背景对比）</sp-checkbox></div>
+   <div id="psfOptions" style="display:none">
+    <div><sp-checkbox id="lockCore" checked>保护星核半高宽</sp-checkbox></div>
+    <div><sp-checkbox id="adaptive" checked>已有星晕自动减量</sp-checkbox></div>
+    <div id="followBox"><sp-checkbox id="followMask">跟随强化组蒙版</sp-checkbox></div>
+   </div>
   </div>
   <div style="width:330px;">
+   ${row('柔焦模型',btn('classic','经典柔焦',3)+btn('psf','PSF 星晕',0))}
    ${sl('amt','柔焦强度　240%',0,500,240)}
    ${sl('size','扩散范围　1.25 ×',55,200,125)}
    ${sl('sel','亮星门槛　4.0',15,100,40)}
@@ -786,7 +823,7 @@ async function unifiedDialog(src,data){
    ${row('银河亮星补偿'+selTag,btn('p_auto','通用',3)+btn('p_summer','夏银拱',3)+btn('p_winter','冬银拱',3)+btn('p_off','关闭',0))}
    ${advBtn(3)}
    <div id="adv3" style="display:none">
-    ${sl('far','远晕占比',0,100,28)}${sl('tint','光晕保色',0,100,95)}
+    <div id="farBox">${sl('far','远晕占比',0,100,28)}</div>${sl('tint','光晕保色',0,100,95)}
     ${sl('bgboost','背景补偿　100%',0,200,100)}
     ${sl('bgblk','色阶黑场　20%',0,75,20)}
     ${sl('bggam','色阶灰场　1.22',40,250,122)}
@@ -805,6 +842,8 @@ async function unifiedDialog(src,data){
  </div></div>`;
  document.body.appendChild(d);
  const $=key=>d.querySelector('#'+key);
+ let softModel='moffat';
+ const maskSamples=new Map();
  let step=(!canStars||isAdj)?1:(src.boostGroup?3:2);
  let i=0,chosen=[],bi=0,bChosen=[],bItems=[],value=null,token=0,busy=false,applied=0,alive=true,cache=null,bcache=null,bgUrl=null;
  let softPreset=initSoftPreset,maskPreset='auto',maskAction=isAdj?'adjust':(isGroupMask?'groupMask':src.splitMode);
@@ -842,6 +881,12 @@ async function unifiedDialog(src,data){
    return (src.boostGroup?'已汇聚「星点塑型组 + 星点强化组」':'已读取')+'全部可见星点（不含背景）→ 顶层新建独立柔焦层，保护亮星核心。';
  }
  function syncUI(){
+   const psf=softModel==='psf';
+   $('classic').variant=psf?'secondary':'accent';
+   $('psf').variant=psf?'accent':'secondary';
+   $('psfOptions').style.display=psf?'block':'none';
+   $('farBox').style.display=psf?'none':'block';
+   $('followBox').style.display=src.boostGroup?'block':'none';
    for(const k of [1,2,3]){
      const el=$('st'+k);
      el.variant=step===k?'cta':'secondary';
@@ -907,7 +952,9 @@ async function unifiedDialog(src,data){
    const bgWhite=Math.max(bgBlack+.05,Number($('bgwht').value)/100);
    return {
      range:Number($('size').value)/100,amount:Number($('amt').value)/100,threshold:Number($('sel').value)/10,
-     far:Number($('far').value)/100,tint:Number($('tint').value)/100,model:'moffat',bgBoost:Number($('bgboost').value)/100,bgBlack,bgGamma:Number($('bggam').value)/100,
+     far:Number($('far').value)/100,tint:Number($('tint').value)/100,model:softModel,bgBoost:Number($('bgboost').value)/100,bgBlack,bgGamma:Number($('bggam').value)/100,
+     lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),
+     followMask:Boolean(softModel==='psf'&&src.boostGroup&&$('followMask').checked),
      bgWhite,gradSub:Number($('grad').value)/100,hiProtect:arch.hiProtect,tailTrim:arch.tailTrim,densityGate:arch.densityGate,
      blendMode:pickVal('b3','screen')
    };
@@ -981,10 +1028,11 @@ async function unifiedDialog(src,data){
  }
  async function refreshSoft(){
    const opt=getSoftOpts(),only=$('only').checked,display=(view3==='on'),solo=(view3==='solo'),mask=(view3==='mask');
-   const choiceKey=[opt.threshold,opt.bgBoost,opt.bgBlack,opt.bgGamma,opt.bgWhite,opt.gradSub,opt.hiProtect,opt.tailTrim].join('/');
+   const choiceKey=[opt.followMask,opt.threshold,opt.bgBoost,opt.bgBlack,opt.bgGamma,opt.bgWhite,opt.gradSub,opt.hiProtect,opt.tailTrim].join('/');
    if(choiceKey!==prevChoiceKey){
      const prevStar=chosen[i];
-     chosen=StarSoft.choose(all,opt);
+     const candidates=StarSoft.choose(all,opt);
+     chosen=opt.followMask?await followBoostMask(src,candidates,maskSamples):candidates;
      prevChoiceKey=choiceKey;
      if(prevStar&&chosen.length){
        const keep=chosen.findIndex(s=>Math.hypot(s.x-prevStar.x,s.y-prevStar.y)<4);
@@ -993,7 +1041,7 @@ async function unifiedDialog(src,data){
    }
    $('n').textContent='入选 '+chosen.length+' 颗'+(src.boostGroup?' · 含星点强化组':(src.starGroup?' · 全星组':(useMultiPass?' · 含缩星':'')));
    if(chosen.length===0){
-     $('status').textContent='没有达到门槛的星点，请向左调低亮星门槛。';
+     $('status').textContent=opt.followMask?'没有符合门槛的已涂星点，请点亮强化组蒙版、降低门槛或取消跟随。':'没有达到门槛的星点，请向左调低亮星门槛。';
      $('number').textContent='0 / 0';$('pos').textContent='';$('bginfo').textContent='';$('spot').style.visibility='hidden';ready=false;return;
    }
    i=(i+chosen.length)%chosen.length;
@@ -1016,6 +1064,7 @@ async function unifiedDialog(src,data){
    const selT=selActive?' · 选区 '+Math.round((s.sel||0)*100)+'%':'';
    $('bginfo').textContent=opt.bgBoost>0?'背景 '+bgPct+'% · 权重 '+lvlPct+'% · 增益 ×'+sg+selT:'背景 '+bgPct+'% · 背景补偿已关闭';
    $('status').textContent=mask?'背景色阶权重预览 · 亮区表示补偿生效，青圈标出入选亮星。':(solo?'仅预览光晕 · 亮度放大 4 倍，实际输出按滑块强度。':(only?'星层':'合成')+'局部 · '+(display?'柔焦后':'原图')+'　'+(opt.amount===0?'强度为零，请提高强度。':'新建独立「'+blendLabel(opt.blendMode)+'」柔焦层，不包含背景、不修改下方任何组。'));
+   if(opt.model==='psf'&&!mask)$('bginfo').textContent+=' · β '+(opt.adaptive?StarSoft.fitWing(s).toFixed(2):'固定');
    ready=opt.amount>0;
  }
  let activePreview;
@@ -1075,12 +1124,17 @@ async function unifiedDialog(src,data){
  markSoftPreset('auto');
  const prefs=['keep','far','tint','amt','size','sel','bsel','bop','bfea','bgra','mprot'];
  try{
-   const p=JSON.parse(localStorage.getItem('starsoft.051')||'{}');
+   const p=JSON.parse(localStorage.getItem('starsoft.052')||localStorage.getItem('starsoft.051')||'{}');
+   if(p.model==='psf')softModel='psf';
+   $('lockCore').checked=p.lockCore!==false;$('adaptive').checked=p.adaptive!==false;
    for(const k of prefs)if(Number.isFinite(p[k]))$(k).value=p[k];
    if(p.layers>=1&&p.layers<=5)boostLayers=p.layers;
    for(const id of ['b2','b3'])if(BLEND_ORDER.includes(p[id]))setPick(id,p[id]);
  }catch(_){}
  const on=(id,ev,fn)=>{const el=$(id);if(el)el.addEventListener(ev,fn)};
+ on('classic','click',()=>{softModel='moffat';update()});
+ on('psf','click',()=>{softModel='psf';update()});
+ for(const id of ['lockCore','adaptive','followMask'])on(id,'change',update);
  for(const k of [1,2,3])on('st'+k,'click',()=>{if(k===1||canStars){step=k;update()}});
  for(const k of [1,2,3])on('adv'+k+'btn','click',()=>{adv[k]=!adv[k];syncUI()});
  for(const mode of ['manual','autoDab'])on(mode,'click',()=>{manual=mode==='manual';bi=0;update()});
@@ -1109,7 +1163,7 @@ async function unifiedDialog(src,data){
  on('reset','click',()=>{
    if(step===1){applyMaskPreset('auto');setPick('b1',defB1);view1='mask';if(isAdj)$('mprot').value=78;}
    else if(step===2){manual=true;$('keep').value=60;$('bsel').value=30;$('bfea').value=15;$('bgra').value=70;$('bop').value=100;boostLayers=3;setPick('b2','screen');view2='fx';}
-   else{$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
+   else{softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;$('followMask').checked=false;$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
    update();
  });
  on('apply','click',()=>{
@@ -1117,7 +1171,7 @@ async function unifiedDialog(src,data){
    if(step===1)value={action:'mask',opt:getMaskOpts()};
    else if(step===2)value={action:'boost',chosen:manual?[]:bChosen,opt:getBoostOpts()};
    else value={action:'soft',chosen,opt:getSoftOpts()};
-   try{const p={layers:boostLayers,b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.051',JSON.stringify(p))}catch(_){}
+   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:boostLayers,b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.052',JSON.stringify(p))}catch(_){}
    d.close('apply');
  });
  on('cancel','click',()=>d.close('cancel'));
