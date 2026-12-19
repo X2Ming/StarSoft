@@ -1,4 +1,4 @@
-# macOS 安装与使用 · StarSoft 0.5.3
+# macOS 安装与使用 · StarSoft 0.5.4
 
 > 适用版本：**Adobe Photoshop 2024 / 2025 / 2026（v25.0 及以上，Apple Silicon M 芯片与 Intel Mac 通用）**。纯 JavaScript UXP 插件，无需任何额外依赖。
 
@@ -11,10 +11,10 @@
      /Applications/Adobe Photoshop 2026/Plug-ins/com.xming.starsoft.local/manifest.json
      ```
 3. **完全退出 Photoshop（`Command + Q`）后重新打开**；
-4. 在顶部菜单打开 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导**，确认标题版本为 `0.5.3`。
+4. 在顶部菜单打开 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导**，确认标题版本为 `0.5.4`。
 
 ### 其他备用方式
-- **方式 B（Creative Cloud 安装）**：直接双击包内的 **`StarSoft-0.5.3.ccx`** 安装，重启 Photoshop（请勿重复安装多个版本）。
+- **方式 B（Creative Cloud 安装）**：直接双击包内的 **`StarSoft-0.5.4.ccx`** 安装，重启 Photoshop（请勿重复安装多个版本）。
 - **方式 C（免安装单文件脚本）**：菜单点 **文件 → 脚本 → 浏览…**，直接选中 **`StarSoft.psjs`** 运行。
 
 ---

@@ -340,10 +340,18 @@ const doc = {
   }
 };
 const signals = [];
+let previewStarts=0,previewRollbacks=0;
 const ctx = {
   hostControl: {
-    suspendHistory: async o => { assert.equal(o.documentID, 11); return 'hist'; },
-    resumeHistory: async (sid, ok) => { assert.equal(sid, 'hist'); signals.push(ok); if (!ok) doc.layers = [star]; }
+    suspendHistory: async o => {
+      assert.equal(o.documentID, 11);
+      if(o.name.includes('临时预览')){previewStarts++;return 'preview'}
+      return 'hist';
+    },
+    resumeHistory: async (sid,ok) => {
+      if(sid==='preview'){assert.equal(ok,false);previewRollbacks++;return}
+      assert.equal(sid,'hist');signals.push(ok);if(!ok)doc.layers=[star];
+    }
   }
 };
 const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
@@ -809,9 +817,44 @@ assert.equal(typeof starSoftCmd, 'function');
   vm.runInNewContext('unifiedDialog=reuseBgTest;',api);
   await starSoftCmd();E.finalizeBgField=origFinal;
 
+  // The raw star branch used to sum pixels into averages again at the mask -> full transition.
+  doc.layers=[star,starlessLayer];doc.activeLayers=[star];star.visible=true;
+  doc.selection.bounds={left:0,top:0,right:600,bottom:h};
+  const assertStable=async(src,data)=>{
+    await data.load(true);
+    const f=data.bgField,fields=['lum','sel','cnt','grad','previewRgb'];
+    const snapshot=fields.map(k=>f[k].slice());
+    assert.ok(f.lum.some(v=>v>0)&&f.sel.some(v=>v===1));
+    await data.load(false);await data.load(true);
+    assert.equal(data.bgField,f);assert.ok(data.all.length>0);
+    fields.forEach((k,i)=>assert.deepEqual(f[k],snapshot[i],k));
+    assert.throws(()=>E.accumulateBgField(f),/重复累加/);
+    return null;
+  };
+  api.assertStable=assertStable;
+  vm.runInNewContext('unifiedDialog=assertStable;',api);
+  await starSoftCmd();assert.deepEqual(alerts,[]);
+  const readSel=ps.imaging.getSelection;
+  ps.imaging.getSelection=async()=>{throw Error('selection read interrupted')};
+  await starSoftCmd();assert.match(alerts.pop(),/selection read interrupted/);
+  ps.imaging.getSelection=readSel;doc.selection.bounds=null;
+  const analyze=vm.runInNewContext('analyzeAll',api);
+  doc.layers=[grp1,starlessLayer];doc.activeLayers=[grp1];
+  const grouped=vm.runInNewContext('detectContext()',api);
+  const state=()=>doc.layers.map(l=>[l.id,l.visible,l.blendMode]);
+  const prev=state(),bad={get isCancelled(){return !starlessLayer.visible}};
+  await assert.rejects(analyze(grouped,bad),/已取消/);
+  assert.deepEqual(state(),prev);
+  const get=ps.imaging.getPixels;
+  ps.imaging.getPixels=async q=>{if(!starlessLayer.visible)throw Error('scan fault');return get(q)};
+  await assert.rejects(analyze(grouped,ctx),/scan fault/);
+  ps.imaging.getPixels=get;
+  assert.deepEqual(state(),prev);
+  assert.ok(previewStarts>0);assert.equal(previewStarts,previewRollbacks);
+
   maskWrites=[];ps.action.batchPlay=async()=>[{hasUserMask:true}];
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
-  console.log('PASS 0.5.3 · sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
+  console.log('PASS 0.5.4 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

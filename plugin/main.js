@@ -1,7 +1,7 @@
 const StarSoft = require("./engine.js");
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.5.3';
+const VERSION='0.5.4';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
@@ -170,11 +170,12 @@ async function pixels(src,b,view=false,layerID=null){
  }finally{im.dispose()}
 }
 async function selectionTile(src,b,selActive){
- if(!selActive||typeof imaging.getSelection!=="function")return null;
+ if(!selActive)return null;
+ check(typeof imaging.getSelection==='function','无法读取当前选区。请检查 Photoshop 版本，或取消选区后重试。');
  const out=new Uint8Array(b.w*b.h);
- let res;
- try{res=await imaging.getSelection({documentID:src.doc.id,sourceBounds:{left:b.x,top:b.y,width:b.w,height:b.h},componentSize:8});}
- catch(_){return out}
+ const bounds=src.doc.selection.bounds;
+ if(bounds&&(bounds.right<=b.x||bounds.bottom<=b.y||bounds.left>=b.x+b.w||bounds.top>=b.y+b.h))return out;
+ const res=await imaging.getSelection({documentID:src.doc.id,sourceBounds:{left:b.x,top:b.y,width:b.w,height:b.h},componentSize:8});
  const im=res&&res.imageData;
  if(!im)return out;
  try{
@@ -242,7 +243,7 @@ function progress(ctx,v,text){
 async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null){
  const {w,h}=src;
  const selActive=hasSelection(src.doc);
- const reuseBg=Boolean(cachedBg&&cachedBg.finalized&&cachedBg.w===w&&cachedBg.h===h);
+ const reuseBg=Boolean(src.canSoft&&cachedBg&&cachedBg.finalized&&cachedBg.w===w&&cachedBg.h===h);
  const bgField=reuseBg?cachedBg:StarSoft.createBgField(w,h,256);
  const blocks=Array.from(StarSoft.tiles(w,h)),all=[];
  let high=0,count=0;
@@ -281,11 +282,12 @@ async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null){
      check(count<15000||high/count<.58,"亮底面积过大。请选中独立星点层或星点分层塑型组，不要直接选中含背景的合并图。");
      const comp=await pixels(src,b,true);
      const selBuf=await selectionTile(src,b,selActive);
-     StarSoft.accumulateBgField(bgField,comp,rgb,b.x,b.y,b.w,b.h,box,selBuf);
+     // The composite is still needed by scan, but finalized averages must never be accumulated twice.
+     if(!reuseBg)StarSoft.accumulateBgField(bgField,comp,rgb,b.x,b.y,b.w,b.h,box,selBuf);
      if(!maskOnly)for(const a of StarSoft.scan(rgb,b.w,b.h,b.x,b.y,box,comp,selBuf))all.push(a);
    }
    check(high/count<.58,"检测到大面积亮底，可能选中了整张合成图。");
-   StarSoft.finalizeBgField(bgField);
+   if(!reuseBg)StarSoft.finalizeBgField(bgField);
  }else{
    // Star Group (all star layers + curves + 16-bit mask inside group) OR Clipped Adjustment Stack:
    // Pass 1: temporarily hide stars to capture the 100% pure starless Milky Way background field (reuse if already loaded)!
@@ -481,7 +483,7 @@ async function applyMaskOrSplit(src,ctx,bgField,opt){
  }finally{await ctrl.resumeHistory(sid,okay)}
 }
 
-async function encode(src,base,starBase,selBuf,bgField,box,stars,opt,on,solo=false,mask=false){
+function previewPixels(src,base,starBase,selBuf,bgField,box,stars,opt,on,solo=false,mask=false){
  const raw=new Uint8Array(base.length);
  if(mask){
    const gs=opt.gradSub===undefined?0:opt.gradSub;
@@ -530,8 +532,11 @@ async function encode(src,base,starBase,selBuf,bgField,box,stars,opt,on,solo=fal
      }
    }
  }
- const im=await imaging.createImageDataFromBuffer(raw,{width:box.w,height:box.h,components:3,componentSize:8,chunky:true,colorSpace:'RGB',colorProfile:src.profile});
- try{return 'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})}finally{im.dispose()}
+ return raw;
+}
+async function encode(src,base,starBase,selBuf,bgField,box,stars,opt,on,solo=false,mask=false){
+ const raw=previewPixels(src,base,starBase,selBuf,bgField,box,stars,opt,on,solo,mask);
+ return jpeg(src,raw,box.w,box.h);
 }
 async function encodeMaskBW(src,bgField,opt,isAdj){
  const {gw,gh}=bgField;
@@ -572,7 +577,7 @@ async function writeBoostMask(doc,group,items,w,h,bitDepth,ctx,p0,pSpan){
    };
    try{await put()}
    catch(e){
-     if(retried||!(await ensureMaskable(doc,group)))throw e;
+     if(ctx.isCancelled||retried||!(await ensureMaskable(doc,group)))throw e;
      retried=true;await put();
    }
  }
@@ -657,7 +662,7 @@ async function withBoostHidden(src,fn){
  try{return await fn()}finally{g.visible=true}
 }
 // Read painted coverage at star centers. Never clip the wing to the brush edge.
-async function followBoostMask(src,stars,cache){
+async function followBoostMask(src,stars,cache,stopped=null){
  const pending=new Map();
  for(const s of stars){
    const x=Math.min(src.w-1,Math.max(0,Math.round(s.x))),y=Math.min(src.h-1,Math.max(0,Math.round(s.y)));
@@ -668,6 +673,7 @@ async function followBoostMask(src,stars,cache){
    pending.get(key).items.push({x,y,id});
  }
  for(const {left,top,items} of pending.values()){
+   if(stopped&&stopped())throw Error('已取消');
    const width=Math.min(512,src.w-left),height=Math.min(512,src.h-top);
    const res=await imaging.getLayerMask({documentID:src.doc.id,layerID:src.boostGroup.id,kind:'user',sourceBounds:{left,top,width,height}});
    const im=res&&res.imageData,b=res&&res.sourceBounds;
@@ -1047,7 +1053,7 @@ async function unifiedDialog(src,data){
    if(choiceKey!==prevChoiceKey){
      const prevStar=chosen[i];
      const candidates=StarSoft.choose(all,opt);
-     chosen=opt.followMask?await followBoostMask(src,candidates,maskSamples):candidates;
+     chosen=opt.followMask?await followBoostMask(src,candidates,maskSamples,()=>!alive):candidates;
      prevChoiceKey=choiceKey;
      if(prevStar&&chosen.length){
        const keep=chosen.findIndex(s=>Math.hypot(s.x-prevStar.x,s.y-prevStar.y)<4);
@@ -1192,26 +1198,40 @@ async function unifiedDialog(src,data){
    try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:boostLayers,b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.053',JSON.stringify(p))}catch(_){}
    d.close('apply');
  });
- on('cancel','click',()=>d.close('cancel'));
+ on('cancel','click',()=>{alive=false;d.close('cancel')});
  try{
    const shown=d.uxpShowModal({title:'StarSoft  '+VERSION+'   /   '+String(src.doc.name).slice(0,24)+'   /   '+String(src.layer.name).slice(0,28),resize:'none',size:{width:700,height:740}});
    update();await shown;
- }finally{alive=false;try{await activePreview}finally{d.remove()}}
+ }finally{alive=false;data.closed=true;try{await activePreview}finally{d.remove()}}
  return value;
+}
+
+// Isolated previews temporarily change layer visibility and blend modes.
+ // Keep their history separate from the single user-facing output operation.
+async function previewChoice(src,data,ctx){
+ if(!multiPass(src)&&!(src.adjustLayer&&!src.adjustLayer.visible))return await unifiedDialog(src,data);
+ const ctrl=ctx.hostControl;
+ const sid=await ctrl.suspendHistory({documentID:src.doc.id,name:'StarSoft · 临时预览'});
+ try{return await unifiedDialog(src,data)}
+ finally{await ctrl.resumeHistory(sid,false)}
 }
 
 async function starMain(ctx){
  const src=detectContext();
  const data={all:[],bgField:StarSoft.createBgField(src.w,src.h,256),selActive:hasSelection(src.doc)};
+ const previewCtx={
+   get isCancelled(){return data.closed||ctx.isCancelled},
+   reportProgress(p){if(typeof ctx.reportProgress==='function')ctx.reportProgress(p)}
+ };
  data.load=async(maskOnly=false)=>{
    if(!(maskOnly?data.maskLoaded:data.loaded)){
-     Object.assign(data,await analyzeAll(src,ctx,maskOnly,data.maskLoaded?data.bgField:null));
+     Object.assign(data,await analyzeAll(src,previewCtx,maskOnly,data.maskLoaded?data.bgField:null));
      data.maskLoaded=true;data.loaded=!maskOnly;
    }
    return data;
  };
- const choice=await unifiedDialog(src,data);
- if(!choice)return;
+ const choice=await previewChoice(src,data,ctx);
+ if(!choice||ctx.isCancelled)return;
  if(choice.action==='mask')return await applyMaskOrSplit(src,ctx,data.bgField,choice.opt);
  if(choice.action==='boost'){
    const result=await addBoostGroup(src,ctx,choice.chosen,choice.opt);

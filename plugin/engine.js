@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.5.3 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.5.4 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -42,6 +42,7 @@ const StarSoft = (()=>{
    };
  }
  function accumulateBgField(field,compRgb,starRgb,bx,by,bw,bh,box,selBuf=null){
+   if(field.finalized)throw Error('不能重复累加已完成的银河背景');
    const {w,h,gw,gh}=field;
    if(selBuf&&!field.sel){field.sel=new Float32Array(gw*gh);field.selCnt=new Uint32Array(gw*gh);}
    const y0=Math.max(0,box.y-by),y1=Math.min(bh,box.y+box.h-by);
@@ -99,6 +100,7 @@ const StarSoft = (()=>{
    return a;
  }
  function finalizeBgField(field){
+   if(field.finalized)return field;
    const {gw,gh}=field,n=gw*gh;
    const previewRgb=new Uint8Array(n*3);
    for(let i=0;i<n;i++){
