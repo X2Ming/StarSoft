@@ -252,21 +252,19 @@ if (fs.existsSync(path.join(root, 'test'))) {
   const selAuto = E.resolvePreset('auto', fgField);
   assert.ok(selAuto.bgBlack >= 0.31, `selection-aware bgBlack should ignore unselected black foreground (got ${(selAuto.bgBlack * 100).toFixed(1)}%)`);
 
-  // 2j. Step ② Bright-Star Boost: continuous magnitude hierarchy, smooth C1 radial falloff, faint-neighbor avoidance, all 5 blend modes black-safe
+  // Step 2 radial dabs.
   const bStars = [
     { x: 60, y: 60, r: 6.0, p: 0.95, score: 11.0, scoreEff: 11.0 },
     { x: 140, y: 60, r: 4.0, p: 0.70, score: 5.6, scoreEff: 5.6 },
     { x: 200, y: 60, r: 2.6, p: 0.50, score: 2.7, scoreEff: 2.7 }
   ];
   const neighbor = { x: 76, y: 60, r: 2.2, p: 0.30, score: 1.5, scoreEff: 1.5 }; // faint neighbor inside primary star feather
-  const items = E.prepareBoost(bStars, [...bStars, neighbor], { threshold: 2.5, feather: 2.6, gradient: 0.6, avoid: true });
-  assert.equal(items.length, 3);
-  assert.ok(items[0].weight > 0.92 && items[1].weight > 0.30 && items[1].weight < 0.80 && items[2].weight >= 0.10 && items[2].weight < 0.25, 'boost weights must form smooth magnitude hierarchy');
-  assert.ok(items[0].notches.length === 1, 'faint neighbor inside feather should register avoidance notch');
+  const items=E.prepareBoost(bStars,{feather:2,strength:1});
+  assert.equal(items.length,3);assert.ok(items.every(i=>i.weight===1));
   const mBox = { x: 0, y: 0, w: 240, h: 120 };
   const mask16 = E.renderBoostMaskTile(items, mBox, 16);
   assert.ok(mask16[60 * 240 + 60] > 60000, 'primary star core stays bright');
-  assert.ok(mask16[60 * 240 + 76] < 5000, 'faint neighbor center suppressed cleanly by avoidance notch');
+  for(let d=1;d<=12;d++)assert.ok(mask16[60*240+60+d]<mask16[60*240+59+d]);
   assert.equal(mask16[10 * 240 + 10], 0, 'empty sky stays pure black');
   // Verify all 5 Lighten-group blend modes leave background untouched where star pixel is black (0)
   for (const bm of E.BLEND_KEYS) {
@@ -417,6 +415,7 @@ assert.equal(typeof starSoftCmd, 'function');
   docs.push(doc);
 
   api.fakeDialog = async (src, data) => {
+    await data.load();
     assert.equal(E.suggestPreset(data.all), 'off');
     const chosen = E.choose(data.all, 4);
     assert.equal(chosen.length, 2);
@@ -446,6 +445,7 @@ assert.equal(typeof starSoftCmd, 'function');
 
   // Duplicate guard now disables soft tab gracefully inside unified panel (so Mask tab still accessible!)
   api.fakeDupDialog = async (src, data) => {
+    await data.load();
     assert.equal(data.softReady, false);
     assert.equal(src.hasDupHalo, true);
     return null;
@@ -464,6 +464,7 @@ assert.equal(typeof starSoftCmd, 'function');
   // Test Selection-aware starSoft
   doc.selection.bounds = { left: 0, top: 0, right: 600, bottom: h };
   api.fakeSelDialog = async (src, data) => {
+    await data.load();
     assert.equal(data.selActive, true);
     const leftS = data.all.find(s => s.x < 600);
     const rightS = data.all.find(s => s.x > 600);
@@ -487,6 +488,7 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [star];
   maskWrites = []; changes = [];
   api.fakeSplitDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.splitMode, 'single');
     assert.equal(data.bgField.finalized, true);
     return { action: 'mask', opt: Object.assign({}, E.resolvePreset('auto', data.bgField), { blendMode: 'dodge', maskAction: 'single' }) };
@@ -512,6 +514,7 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [grp1];
   changes = [];
   api.fakeGroupSoftDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.starGroup.id, grp1.id);
     assert.equal(src.topAnchor.id, grp1.id);
     assert.equal(data.softReady, true);
@@ -535,6 +538,7 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [starryLayer, starlessLayer];
   maskWrites = []; changes = [];
   api.fakeUnscreenDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.splitMode, 'unscreen');
     assert.equal(src.canSoft, false);
     return { action: 'mask', opt: Object.assign({}, E.resolvePreset('summer', data.bgField), { blendMode: 'screen', maskAction: 'unscreen' }) };
@@ -555,6 +559,7 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [curveLayer];
   maskWrites = []; changes = [];
   api.fakeAdjDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.splitMode, 'adjust');
     assert.equal(src.adjustLayer.id, curveLayer.id);
     return { action: 'mask', opt: Object.assign({}, E.resolvePreset('auto', data.bgField), { protect: 0.80, maskAction: 'adjust' }) };
@@ -573,6 +578,7 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [curveLayer];
   changes = [];
   api.fakeClipStarDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.layer.id, star.id);
     assert.equal(src.clipped.length, 1);
     assert.equal(src.topAnchor.id, curveLayer.id);
@@ -593,11 +599,12 @@ assert.equal(typeof starSoftCmd, 'function');
   grp1.visible = true; starlessLayer.visible = true;
   maskWrites = []; changes = [];
   api.fakeBoostDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.starGroup.id, grp1.id);
     assert.equal(src.boostGroup, null);
     const chosen = E.choose(data.all, 2.5);
     assert.equal(chosen.length, 2);
-    return { action: 'boost', chosen, opt: { layers: 3, blendMode: 'linearDodge', feather: 2.4, gradient: 0.6, avoid: true, opacity: 0.9, threshold: 2.5, neighbors: data.all } };
+    return { action: 'boost', chosen, opt: { layers: 3, blendMode: 'linearDodge', feather: 2.4, strength: 1, opacity: 0.9, threshold: 2.5, neighbors: data.all } };
   };
   vm.runInNewContext('unifiedDialog=fakeBoostDialog;', api);
   await starSoftCmd();
@@ -619,6 +626,7 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [boostGrp.layers[0]];
   changes = [];
   api.fakeBoostedSoftDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.starGroup.id, grp1.id);
     assert.equal(src.boostGroup.id, boostGrp.id);
     assert.equal(src.topAnchor.id, boostGrp.id);
@@ -639,8 +647,9 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [boostGrp];
   maskWrites = []; changes = [];
   api.fakeReboostDialog = async (src, data) => {
+    await data.load();
     assert.equal(src.boostGroup.id, boostGrp.id);
-    return { action: 'boost', chosen: E.choose(data.all, 2.5), opt: { layers: 2, blendMode: 'dodge', feather: 2.0, gradient: 0.5, avoid: false, opacity: 1, threshold: 2.5, neighbors: data.all } };
+    return { action: 'boost', chosen: E.choose(data.all, 2.5), opt: { layers: 2, blendMode: 'dodge', feather: 2.0, strength: .5, opacity: 1, threshold: 2.5, neighbors: data.all } };
   };
   vm.runInNewContext('unifiedDialog=fakeReboostDialog;', api);
   await starSoftCmd();
@@ -651,10 +660,10 @@ assert.equal(typeof starSoftCmd, 'function');
 
   doc.layers=[grp1,starlessLayer];doc.activeLayers=[grp1];changes=[];
   const backup=grp1.layers[2];backup.visible=false;
-  const s=E.scan(sourcePixel,w,h,0,0,{x:0,y:0,w,h})[0];
-  api.recoveryTest=async(src,data)=>{
-    assert.equal(src.original.id,backup.id);
-    src.lost=[{...s,mw:1,loss:1}];
+  const scan=E.scan;let scans=0,auto=false;
+  E.scan=(...args)=>{scans++;return scan(...args)};
+  maskWrites=[];
+  api.manualTest=async(src,data)=>{
     const nodes={},wait=()=>new Promise(r=>setTimeout(r,15));
     api.document={body:{appendChild(){}},createElement:()=>({
       set innerHTML(html){
@@ -665,24 +674,31 @@ assert.equal(typeof starSoftCmd, 'function');
       },querySelector:q=>nodes[q.slice(1)],remove(){},close(){},
       async uxpShowModal(){
         await wait();
-        for(const k of [1,3,2]){nodes['st'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
-        nodes.rebuild.checked=true;nodes.rebuild.change();await wait();
-        for(const k of ['before','mask','fx']){nodes['v2_'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
-        nodes.recovery.value=55;nodes.recovery.input();await wait();
-        assert.match(nodes.recoverylabel.textContent,/55/);assert.ok(nodes.bpv.src);nodes.apply.click();
+        assert.equal(scans,0);assert.ok(!nodes.apply.disabled,nodes.status.textContent);
+        if(auto){
+          nodes.autoDab.click();await wait();assert.ok(scans>0);assert.ok(nodes.bpv.src,nodes.status.textContent);
+          for(const k of [1,3,2]){nodes['st'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
+          for(const k of ['before','mask','fx']){nodes['v2_'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
+          nodes.bgra.value=55;nodes.bgra.input();await wait();
+          assert.match(nodes.bgralabel.textContent,/55/);
+        }
+        nodes.apply.click();
       }
     })};
-    const result=await realDialog(src,data);assert.equal(result.amount,.55);return result;
+    const result=await realDialog(src,data);assert.equal(result.opt.manual,!auto);return result;
   };
-  vm.runInNewContext('unifiedDialog=recoveryTest;',api);
+  vm.runInNewContext('unifiedDialog=manualTest;',api);
   await starSoftCmd();assert.deepEqual(alerts,[]);
-  assert.equal(grp1.layers[0].blendMode,'Lighten');assert.ok(changes.length);
+  assert.equal(scans,0);assert.ok(changes.length);
+  assert.equal(maskWrites.length,2);assert.ok(maskWrites.every(w=>w.imageData.buf.every(v=>v===0)));
+  auto=true;maskWrites=[];doc.layers=[grp1,starlessLayer];doc.activeLayers=[grp1];
+  await starSoftCmd();assert.deepEqual(alerts,[]);
+  assert.equal(maskWrites[0].imageData.buf[160*1024+240],Math.round(.55*65535));
+  E.scan=scan;
   assert.equal(backup.visible,false);
   maskWrites=[];ps.action.batchPlay=async()=>[{hasUserMask:true}];
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
-  console.log('PASS 0.5.0 · guided 3-step panel, selection-aware auto levels, step-2 boost group + 16-bit graded point mask + neighbor avoidance, custom blend modes across all 3 steps, step-3 stacked star-group+boost-group softening, rollback · shoulders', at(254), at(1010), at(1038));
+  console.log('PASS 0.5.1 · manual zero scan, black mask, radial dabs, previews, groups, rollback, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });
-
-

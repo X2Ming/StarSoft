@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.4.0 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.5.1 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -172,7 +172,7 @@ const StarSoft = (()=>{
    const raw=new Float32Array(n);
    for(let i=0;i<n;i++){
      const bg=Math.max(0,lum[i]-gs*grad[i]);
-     let m=levelsWeight(bg,opt)*(1-ha[i]); if(field.density)m+=clip(opt.density===undefined?.25:opt.density)*(field.density[i]-m);
+     let m=levelsWeight(bg,opt)*(1-ha[i]);
      if(sel)m*=sel[i];
      raw[i]=m;
    }
@@ -313,43 +313,6 @@ const StarSoft = (()=>{
    const ratio=Math.min(1,Math.hypot(xx-yy,2*xy)/Math.max(.00001,xx+yy));
    return {flux,ecc:Math.sqrt(2*ratio/(1+ratio)),noise}
  }
- function density(field,stars){
-   const {gw,gh,w,h}=field,a=new Float32Array(gw*gh);
-   for(const s of stars)if(s.snr>=4&&s.ecc<.88)a[Math.floor(s.y*gh/h)*gw+Math.floor(s.x*gw/w)]++;
-   const z=blurGrid(a,gw,gh,Math.max(2,Math.round(Math.max(gw,gh)/42)));
-   const v=z.slice().sort(),lo=v[Math.floor(v.length*.15)],hi=v[Math.floor(v.length*.95)];
-   if(stars.length>=20&&hi>lo)field.density=z.map(x=>smooth(lo,hi,x));
- }
- function losses(stars,now,b){
-   const result=[];
-   for(const s of stars){
-    if(s.r>8||s.p<.14||s.snr<4||s.ecc>.87||s.score>4.8||s.sel===0)continue;
-    let peak=0,flux=0;
-    const x=s.x-b.x,y=s.y-b.y,R=Math.ceil(s.r*1.5);
-    for(let j=Math.max(0,Math.floor(y)-R);j<=Math.min(b.h-1,Math.ceil(y)+R);j++)
-     for(let i=Math.max(0,Math.floor(x)-R);i<=Math.min(b.w-1,Math.ceil(x)+R);i++){
-      const d=Math.hypot(i-x,j-y);if(d>s.r*1.5)continue;
-      const k=(j*b.w+i)*3,val=(.24*now[k]+.52*now[k+1]+.24*now[k+2])/65535;
-      flux+=val;if(d<=s.r)peak=Math.max(peak,val)
-     }
-    const loss=smooth(.18,.85,1-.45*flux/Math.max(.001,s.flux)-.55*peak/s.p);
-    if(loss>0)result.push({...s,loss})
-   }
-   return result
- }
- function recover(list,src,box,amount){
-   const rgb=new Uint16Array(src.length);
-   for(const s of list){
-    let x=s.x-box.x,y=s.y-box.y,R=1.5*s.r;
-    if(x+R<0||y+R<0||x-R>=box.w||y-R>=box.h)continue;
-    for(let j=Math.max(0,Math.ceil(y-R));j<=Math.min(box.h-1,y+R);j++)
-     for(let i=Math.max(0,Math.ceil(x-R));i<=Math.min(box.w-1,x+R);i++){
-      let k=3*(j*box.w+i),gain=amount*s.loss*s.mw*(1-smooth(.35,1.5,Math.hypot(i-x,j-y)/s.r));
-      for(let c=k;c<k+3;c++)rgb[c]=Math.max(rgb[c],Math.round(Math.max(0,src[c]-65535*s.floor)*gain))
-     }
-   }
-   return rgb
- }
  function protectRGB(rgb,keep){
    if(!keep)return rgb;
    const out=rgb.slice();
@@ -474,7 +437,7 @@ const StarSoft = (()=>{
     const {flux,ecc,noise}=measure(Y,w,h,x,y,r,floor),snr=p/noise,fwhm=2*r; const score=r*Math.pow(p,.85)*(.8+.2*Math.min(1.3,Math.sqrt(flux/(3.4*r*r*p))))*(1-.32*smooth(.7,.98,ecc));
     const pMax=Math.min(1,p/Math.max(.28,1-Math.min(.72,2*bg)));
     const scoreMax=r*Math.pow(pMax,.85)*(1+.33*Math.min(.75,bg));
-    if(scoreMax<.38)return;
+    if(scoreMax<1.25)return;
     // Azimuthally symmetric halo test resists clumpy Milky Way neighbors.
     const rFar=Math.min(72,Math.max(28,4*r));
     const far=med(x,y,rFar,-1,.18);
@@ -624,64 +587,26 @@ const StarSoft = (()=>{
     if(mode==='lighten')return Math.max(b,s);
     return 1-(1-b)*(1-s);
   }
-  const scoreOf=s=>s.scoreEff===undefined?s.score:s.scoreEff;
-  // Build per-star brush items: continuous magnitude weight, radius-adaptive feather, faint-neighbor notches.
-  function prepareBoost(chosen,all,opt={}){
-    if(!chosen||!chosen.length)return [];
-    const feather=opt.feather===undefined?2.4:Math.max(.8,Math.min(6,opt.feather));
-    const grad=opt.gradient===undefined?.6:clip(opt.gradient);
-    const gamma=.45+1.8*grad;
-    const avoid=opt.avoid!==false;
-    const thr=Math.max(.5,opt.threshold===undefined?2.5:opt.threshold);
-    const sc=chosen.map(scoreOf).sort((a,b)=>a-b);
-    const top=Math.max(thr*1.25,sc[Math.min(sc.length-1,Math.floor(.98*sc.length))]);
-    const lt=Math.log(thr),lr=Math.max(.05,Math.log(top)-lt);
-    const cell=64,grid=new Map();
-    if(avoid&&all){
-      const taken=new Set(chosen.map(s=>Math.round(s.x)+','+Math.round(s.y)));
-      for(const n of all){
-        if(taken.has(Math.round(n.x)+','+Math.round(n.y)))continue;
-        const k=Math.floor(n.x/cell)+','+Math.floor(n.y/cell);
-        if(!grid.has(k))grid.set(k,[]);
-        grid.get(k).push(n);
-      }
-    }
-    return chosen.map(s=>{
-      const score=scoreOf(s);
-      const rel=clip((Math.log(Math.max(score,thr))-lt)/lr);
-      const weight=.10+.90*Math.pow(rel,gamma);
-      const R=Math.max(4,feather*s.r*(.75+.5*rel));
-      const core=Math.min(.6*R,Math.max(.9*s.r,.22*R));
-      const notches=[];
-      if(avoid){
-        const c0=Math.floor((s.x-R-40)/cell),c1=Math.floor((s.x+R+40)/cell);
-        const d0=Math.floor((s.y-R-40)/cell),d1=Math.floor((s.y+R+40)/cell);
-        for(let v=d0;v<=d1;v++)for(let u=c0;u<=c1;u++){
-          for(const n of grid.get(u+','+v)||[]){
-            const d=Math.hypot(n.x-s.x,n.y-s.y);
-            if(d<=Math.max(s.r,1.1*n.r)||d>=R+2*n.r||n.score>=s.score)continue;
-            notches.push({x:n.x,y:n.y,r0:Math.min(.7*n.r,.4*d),r1:Math.min(1.9*n.r,d-.5*s.r)});
-          }
-        }
-      }
-      return {x:s.x,y:s.y,r:s.r,R,core,guard:(opt.guard||0)*smooth(.4,.93,s.p),weight,notches};
-    });
+  // Overlap uses the strongest dab. No holes, no accumulation.
+  function prepareBoost(chosen,opt={}){
+    if(opt.manual)return [];
+    const radius=opt.feather||1.5,weight=clip(opt.strength===undefined?.70:opt.strength);
+    return chosen.slice(0,opt.limit||30).map(s=>({
+      x:Math.round(s.x),y:Math.round(s.y),r:s.r,R:Math.max(2,s.r*radius),
+      weight:weight*(s.sel===undefined?1:clip(s.sel))
+    }));
   }
   function renderBoostMaskF(items,box){
     const out=new Float32Array(box.w*box.h);
     for(const it of items){
-      const u=it.x-box.x,v=it.y-box.y,R=it.R,span=Math.max(.5,R-it.core);
+      const u=it.x-box.x,v=it.y-box.y,R=it.R;
       if(u+R<0||v+R<0||u-R>=box.w||v-R>=box.h)continue;
-      const ns=it.notches.map(n=>({x:n.x-box.x,y:n.y-box.y,r0:n.r0,r1:n.r1}));
       for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(box.h-1,Math.floor(v+R));j++){
         for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(box.w-1,Math.floor(u+R));i++){
           const d=Math.hypot(i-u,j-v);
           if(d>=R)continue;
-          let t=1;
-          if(d>it.core){const q=(d-it.core)/span;t=Math.exp(-3.2*q*q)*(1-q*q);}
-          let val=it.weight*t*(1-(it.guard||0)*(1-smooth(.35,1.15,d/it.r)));
-          for(const n of ns){const dn=Math.hypot(i-n.x,j-n.y);if(dn<n.r1)val*=smooth(n.r0,n.r1,dn);}
           const p=j*box.w+i;
+          const val=it.weight*(1-smooth(0,1,d/R));
           if(val>out[p])out[p]=val;
         }
       }
@@ -724,12 +649,10 @@ const StarSoft = (()=>{
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
  return {
-   protectRGB,losses,recover,density,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
+   protectRGB,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
    resolvePreset,suggestPreset,starComp,scan,choose,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };
 })();
 module.exports=StarSoft;
-
-
