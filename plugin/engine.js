@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.5.4 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.6.0 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -325,6 +325,34 @@ const StarSoft = (()=>{
      for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*k);
    }
    return out;
+ }
+ // Only shape the new copies. One RGB multiplier per pixel, relative to a
+ // local peak, so a medium star need not be as bright as the strongest star.
+ const corePad=6;
+ // A tapered reference avoids a square cutoff at the perimeter of a close pair.
+ const coreWeights=Array.from({length:2*corePad+1},(_,i)=>1-smooth(3,corePad+1,Math.abs(i-corePad)));
+ function boostPixels(rgb,keep,core,w){
+   if(!(core>0))return protectRGB(rgb,keep);
+   const amount=clip(core),h=rgb.length/(3*w);
+   if(!(w>0&&Number.isInteger(h)))throw Error('强化区域尺寸不符');
+   const row=new Float32Array(w*h),out=new Uint16Array(rgb.length);
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const p=y*w+x;
+     let m=0;
+     for(let i=3*(p-Math.min(x,corePad)),end=3*(p+Math.min(w-1-x,corePad));i<=end;i+=3)
+       m=Math.max(m,Math.max(rgb[i],rgb[i+1],rgb[i+2])*coreWeights[i/3-p+corePad]);
+     row[p]=m;
+   }
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const p=y*w+x,j=3*p,hi=Math.max(rgb[j],rgb[j+1],rgb[j+2]);
+     if(!hi)continue;
+     let peak=0;
+     for(let i=p-w*Math.min(y,corePad),end=p+w*Math.min(h-1-y,corePad);i<=end;i+=w)peak=Math.max(peak,row[i]*coreWeights[(i-p)/w+corePad]);
+     const v=hi/65535,focus=smooth(.56,.98,hi/peak)*smooth(.1,.32,v);
+     const k=1+amount*(.75*(1-v)*focus-.96*(1-focus));
+     for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*k);
+   }
+   return protectRGB(out,keep);
  }
  function scan(rgb,w,h,left,top,box,bgRgb=null,selBuf=null,bgField=null){
   if(rgb.length!==w*h*3)throw Error("星层像素长度不符");
@@ -736,7 +764,7 @@ const StarSoft = (()=>{
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
  return {
-   protectRGB,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
+   protectRGB,boostPixels,corePad,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
    resolvePreset,suggestPreset,starComp,scan,choose,fitWing,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost

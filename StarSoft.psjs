@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.5.4 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.6.0 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -325,6 +325,34 @@ const StarSoft = (()=>{
      for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*k);
    }
    return out;
+ }
+ // Only shape the new copies. One RGB multiplier per pixel, relative to a
+ // local peak, so a medium star need not be as bright as the strongest star.
+ const corePad=6;
+ // A tapered reference avoids a square cutoff at the perimeter of a close pair.
+ const coreWeights=Array.from({length:2*corePad+1},(_,i)=>1-smooth(3,corePad+1,Math.abs(i-corePad)));
+ function boostPixels(rgb,keep,core,w){
+   if(!(core>0))return protectRGB(rgb,keep);
+   const amount=clip(core),h=rgb.length/(3*w);
+   if(!(w>0&&Number.isInteger(h)))throw Error('强化区域尺寸不符');
+   const row=new Float32Array(w*h),out=new Uint16Array(rgb.length);
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const p=y*w+x;
+     let m=0;
+     for(let i=3*(p-Math.min(x,corePad)),end=3*(p+Math.min(w-1-x,corePad));i<=end;i+=3)
+       m=Math.max(m,Math.max(rgb[i],rgb[i+1],rgb[i+2])*coreWeights[i/3-p+corePad]);
+     row[p]=m;
+   }
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const p=y*w+x,j=3*p,hi=Math.max(rgb[j],rgb[j+1],rgb[j+2]);
+     if(!hi)continue;
+     let peak=0;
+     for(let i=p-w*Math.min(y,corePad),end=p+w*Math.min(h-1-y,corePad);i<=end;i+=w)peak=Math.max(peak,row[i]*coreWeights[(i-p)/w+corePad]);
+     const v=hi/65535,focus=smooth(.56,.98,hi/peak)*smooth(.1,.32,v);
+     const k=1+amount*(.75*(1-v)*focus-.96*(1-focus));
+     for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*k);
+   }
+   return protectRGB(out,keep);
  }
  function scan(rgb,w,h,left,top,box,bgRgb=null,selBuf=null,bgField=null){
   if(rgb.length!==w*h*3)throw Error("星层像素长度不符");
@@ -736,7 +764,7 @@ const StarSoft = (()=>{
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
  return {
-   protectRGB,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
+   protectRGB,boostPixels,corePad,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
    resolvePreset,suggestPreset,starComp,scan,choose,fitWing,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
@@ -744,7 +772,7 @@ const StarSoft = (()=>{
 })();
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.5.4';
+const VERSION='0.6.0';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
@@ -1336,6 +1364,49 @@ async function selectBrush(group){
  await action({_obj:'set',_target:[{_ref:'color',_property:'foregroundColor'}],to:{_obj:'RGBColor',red:255,grain:255,blue:255}});
  try{await action({_obj:'set',_target:[{_ref:'brush',_enum:'ordinal',_value:'targetEnum'}],to:{_obj:'brush',hardness:{_unit:'percentUnit',_value:0}}})}catch(_){}
 }
+// Pad both preview and output. A star crossing a tile edge must have the
+// same reference peak on either side, including at the document boundary.
+function coreBounds(src,b){
+ const p=StarSoft.corePad,x=Math.max(0,b.x-p),y=Math.max(0,b.y-p);
+ return {x,y,w:Math.min(src.w,b.x+b.w+p)-x,h:Math.min(src.h,b.y+b.h+p)-y};
+}
+function boostCopy(raw,b,box,opt){
+ const rgb=StarSoft.boostPixels(raw,opt.keep,opt.core,b.w);
+ if(b.w===box.w&&b.h===box.h)return rgb;
+ const out=new Uint16Array(box.w*box.h*3);
+ for(let y=0;y<box.h;y++){
+   const start=3*((box.y-b.y+y)*b.w+box.x-b.x);
+   out.set(rgb.subarray(start,start+3*box.w),3*y*box.w);
+ }
+ return out;
+}
+// The overview is for positioning only. Never run the nonlinear core
+// or halo algorithm on resampled stars.
+async function locator(src,size){
+ const scale=Math.min(1,size/Math.max(src.w,src.h));
+ const w=Math.max(1,Math.round(src.w*scale)),h=Math.max(1,Math.round(src.h*scale));
+ const {imageData:im}=await imaging.getPixels({documentID:src.doc.id,
+   sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:w,height:h},
+   colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:true});
+ check(im,'无法读取定位图');
+ try{
+   check(im.width===w&&im.height===h,'定位图尺寸异常，请选择局部倍率。');
+   return {w,h,url:'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})};
+ }finally{im.dispose()}
+}
+function localPeak(rgb,b,point=null){
+ let best=0,pick=null;
+ for(let y=0,j=0;y<b.h;y++)for(let x=0;x<b.w;x++,j+=3){
+   const v=Math.max(rgb[j],rgb[j+1],rgb[j+2]);
+   if(!v)continue;
+   const dx=b.x+x-(point?point.x:b.x+b.w/2),dy=b.y+y-(point?point.y:b.y+b.h/2);
+   const d2=dx*dx+dy*dy;
+   if(point&&d2>144)continue;
+   const score=v/(1+d2/(point?100:b.w*b.h));
+   if(score>best){best=score;pick={x:b.x+x,y:b.y+y,peak:v}}
+ }
+ return pick;
+}
 async function addBoostGroup(src,ctx,chosen,opt){
  const {doc,w,h,profile,bitDepth}=src;
  check(opt.manual||(chosen&&chosen.length>0),"没有入选的亮星，请选择手动点亮。");
@@ -1360,10 +1431,11 @@ async function addBoostGroup(src,ctx,chosen,opt){
      let ti=0;
      for(const box of tiles){
        progress(ctx,.04+.5*ti/tiles.length,'拷贝缩星后星点  '+(++ti)+' / '+tiles.length);
-       const raw=iso?await pixels(src,box,true):await pixels(src,box,false);
+       const b=opt.core>0?coreBounds(src,box):box;
+       const raw=iso?await pixels(src,b,true):await pixels(src,b,false);
        for(let j=0;j<raw.length;j+=339){total++;if(raw[j]+raw[j+1]+raw[j+2]>3*65535*.095)bright++}
        check(total<15000||bright/total<.58,'亮底面积过大，请选中独立星点层或星组。');
-       const rgb=StarSoft.protectRGB(raw,opt.keep);
+       const rgb=boostCopy(raw,b,box,opt);
        const any=rgb.some(v=>v!==0);
        const im=await imaging.createImageDataFromBuffer(rgb,{width:box.w,height:box.h,components:3,componentSize:16,chunky:true,colorSpace:'RGB',colorProfile:profile,fullRange:true});
        try{await imaging.putPixels({documentID:doc.id,layerID:stamp.id,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false});if(any)wrote++}
@@ -1449,7 +1521,7 @@ async function jpeg(src,raw,w,h){
  const im=await imaging.createImageDataFromBuffer(raw,{width:w,height:h,components:3,componentSize:8,chunky:true,colorSpace:'RGB',colorProfile:src.profile});
  try{return 'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})}finally{im.dispose()}
 }
-async function encodeBoost(src,comp,star,box,items,opt,view){
+async function encodeBoost(src,comp,star,box,items,opt,view,b=box){
  const raw=new Uint8Array(comp.length);
  if(view==='before'){
    for(let k=0;k<comp.length;k++)raw[k]=comp[k]>>>8;
@@ -1458,7 +1530,7 @@ async function encodeBoost(src,comp,star,box,items,opt,view){
    if(view==='mask'){
      for(let p=0,j=0;p<m.length;p++,j+=3){const v=Math.round(255*Math.max(0,Math.min(1,m[p])));raw[j]=v;raw[j+1]=v;raw[j+2]=v;}
    }else{
-     const out=StarSoft.compositeBoost(comp,StarSoft.protectRGB(star,opt.keep),m,opt.blendMode,opt.layers,opt.opacity);
+     const out=StarSoft.compositeBoost(comp,boostCopy(star,b,box,opt),m,opt.blendMode,opt.layers,opt.opacity);
      for(let k=0;k<out.length;k++)raw[k]=out[k]>>>8;
    }
  }
@@ -1489,9 +1561,10 @@ async function unifiedDialog(src,data){
  const row=(label,inner)=>`<div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;margin-top:6px;margin-bottom:4px"><sp-body size="S">${label}</sp-body><div style="display:flex;flex-direction:row;align-items:center">${inner}</div></div>`;
  const picker=(id,def)=>`<sp-picker id="${id}" size="s" style="width:186px"><sp-menu slot="options">${BLEND_ORDER.map(k=>`<sp-menu-item value="${k}"${k===def?' selected':''}>${blendLabel(k)}${k==='screen'?' (Screen)':(k==='dodge'?' (Color Dodge)':(k==='linearDodge'?' (Add)':''))}</sp-menu-item>`).join('')}</sp-menu></sp-picker>`;
  const advBtn=k=>`<sp-button size="s" variant="secondary" quiet id="adv${k}btn" style="margin-top:8px">▸ ${ADV_NAMES[k]}</sp-button>`;
+ const nav=k=>`<div style="display:flex;flex-direction:row;margin-top:6px">${btn('map'+k,'全图定位')}${[1,2,4].map(z=>btn('z'+k+'x'+z,z*100+'%')).join('')}${btn('home'+k,'居中',0)}</div>`;
  const defB1=isUnscreen?'screen':'dodge';
  const d=document.createElement('dialog');
- d.innerHTML=`<div style="padding:12px 16px;width:668px;max-height:730px;overflow-y:auto;">
+ d.innerHTML=`<div style="padding:6px 16px;width:756px;max-height:720px;overflow-y:auto;">
  <div style="display:flex;flex-direction:row;align-items:center;justify-content:space-between">
   <sp-button variant="secondary" id="st1" style="width:200px">1  ${STEP_NAMES[1]}</sp-button>
   <sp-detail>›</sp-detail>
@@ -1505,7 +1578,7 @@ async function unifiedDialog(src,data){
  <div style="display:flex;flex-direction:row;justify-content:flex-end;margin-top:2px;margin-bottom:4px"><sp-detail id="n"></sp-detail></div>
 
  <div id="pane1" style="display:none;flex-direction:row;">
-  <div style="width:284px;margin-right:18px">
+  <div style="width:368px;margin-right:18px">
    <div style="width:280px;height:280px;background-color:#090c12;display:flex;align-items:center;justify-content:center"><img id="mpv" width="${pvW}" height="${pvH}"></div>
    <div style="display:flex;flex-direction:row;margin-top:6px">${btn('v1_mask','黑白银河蒙版')}${btn('v1_bg','去星背景参考',0)}</div>
    <sp-body size="XS" id="mhint" style="margin-top:6px"></sp-body>
@@ -1530,26 +1603,20 @@ async function unifiedDialog(src,data){
  </div>
 
  <div id="pane2" style="display:none;flex-direction:row;">
-  <div style="width:284px;margin-right:18px">
-   <div id="manualCard" style="padding:18px;background-color:#191c21">
-    <sp-body size="S">生成后的图层结构</sp-body>
-    <sp-heading size="S">星点强化组　·　穿透</sp-heading>
-    <div style="height:92px;background-color:#000;margin:12px 0;"></div>
-    <sp-body size="S">全黑组蒙版</sp-body>
-    <sp-body size="S" id="manualSummary"></sp-body>
-    <sp-body size="XS">下方保留当前星点和银河背景</sp-body>
-   </div><div id="dabPreview">
-   <div style="width:280px;height:280px;background-color:#090c12;display:flex;align-items:center;justify-content:center"><img id="bpv" width="280" height="280"></div>
-   <div style="display:flex;flex-direction:row;margin-top:6px">${btn('v2_fx','强化效果')}${btn('v2_mask','点状黑蒙版')}${btn('v2_before','强化前',0)}</div>
+  <div style="width:368px;margin-right:18px">
+   <div style="width:360px;height:320px;background-color:#090c12;display:flex;align-items:center;justify-content:center"><img id="bpv" width="320" height="320"></div>
+   ${nav(2)}
+   <div style="display:flex;flex-direction:row;margin-top:6px">${btn('v2_fx','强化效果')}${btn('v2_mask','蒙版')}${btn('v2_before','强化前')}${btn('hold2','按住对比',0)}</div>
    <div style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;margin-top:6px">
     <sp-button size="s" variant="secondary" id="bprev">上一颗</sp-button><sp-body size="S" id="bnum"></sp-body><sp-button size="s" variant="secondary" id="bnext">下一颗</sp-button></div>
    <sp-body size="XS" id="binfo1" style="margin-top:6px"></sp-body>
    <sp-body size="XS" id="binfo2" style="margin-top:2px"></sp-body>
-  </div></div>
+  </div>
   <div style="width:330px;">
    ${row('蒙版',btn('manual','纯黑 · 手动点亮')+btn('autoDab','自动圆斑',0))}
    ${row('复制叠层数量',btn('L1','1',3)+btn('L2','2',3)+btn('L3','3 推荐',3)+btn('L4','4',3)+btn('L5','5',0))}
    <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;margin-top:4px;margin-bottom:4px"><sp-body size="S">叠层混合模式</sp-body>${picker('b2','screen')}</div>
+   ${sl('core','星核强化',0,100,0)}
    ${sl('keep','高光保色',0,100,60)}
    ${sl('bop','强化组不透明度',10,100,100)}
    <div id="dabSettings">
@@ -1557,32 +1624,35 @@ async function unifiedDialog(src,data){
     ${sl('bfea','圆斑半径',5,40,15)}
     ${sl('bgra','蒙版强度',1,100,70)}
    </div>
-   <sp-body size="S" id="manualHint">生成后用白色柔边画笔点亮主星。黑色画笔可擦除。高光保色调至 0% 可保留原像素。</sp-body>
+   <sp-body size="S" id="manualHint">点击星芯试涂，生成时蒙版仍为全黑。回到 PS 后，用白笔点亮、黑笔擦除。</sp-body>
   </div>
  </div>
 
  <div id="pane3" style="display:none;flex-direction:row;">
-  <div style="width:284px;margin-right:18px">
-   <div style="width:280px;height:280px;background-color:#090c12;display:flex;align-items:center;justify-content:center"><img id="spot" width="280" height="280"></div>
-   <div style="display:flex;flex-direction:row;margin-top:6px">${btn('v3_on','柔焦后',3)}${btn('v3_off','柔焦前',3)}${btn('v3_solo','光晕×4',3)}${btn('v3_mask','背景权重',0)}</div>
+  <div style="width:368px;margin-right:18px">
+   <div style="width:360px;height:320px;background-color:#090c12;display:flex;align-items:center;justify-content:center"><img id="spot" width="320" height="320"></div>
+   ${nav(3)}
+   <div style="display:flex;flex-direction:row;margin-top:6px">${btn('v3_on','效果',3)}${btn('v3_off','原图',3)}${btn('v3_solo','光晕×4',3)}${btn('v3_mask','权重',3)}${btn('hold3','按住对比',0)}</div>
    <div style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;margin-top:6px">
     <sp-button size="s" variant="secondary" id="prev">上一颗</sp-button><sp-body size="S" id="number"></sp-body><sp-button size="s" variant="secondary" id="next">下一颗</sp-button></div>
    <sp-body size="XS" id="pos" style="margin-top:6px"></sp-body>
    <sp-body size="XS" id="bginfo" style="margin-top:2px"></sp-body>
-   <div style="margin-top:4px"><sp-checkbox id="only">仅看星点层（临时隐藏银河背景对比）</sp-checkbox></div>
-   <div id="psfOptions" style="display:none">
-    <div><sp-checkbox id="lockCore" checked>紧凑保护星核</sp-checkbox></div>
-    <div><sp-checkbox id="adaptive" checked>已有星晕自动减量</sp-checkbox></div>
-   </div>
-   <div id="followBox"><sp-checkbox id="followMask">跟随强化组蒙版</sp-checkbox></div>
+
+
   </div>
-  <div style="width:330px;">
+  <div style="width:348px;max-height:440px;overflow-y:auto;padding-right:12px">
    ${row('柔焦模型',btn('classic','经典柔焦',3)+btn('psf','PSF 星晕',0))}
    ${sl('amt','柔焦强度　240%',0,500,240)}
    ${sl('size','扩散范围　1.25 ×',55,200,125)}
    ${sl('sel','亮星门槛　4.0',15,100,40)}
    <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;margin-top:8px"><sp-body size="S">柔焦层混合模式</sp-body>${picker('b3','screen')}</div>
    ${row('银河亮星补偿'+selTag,btn('p_auto','通用',3)+btn('p_summer','夏银拱',3)+btn('p_winter','冬银拱',3)+btn('p_off','关闭',0))}
+   <div style="margin-top:4px"><sp-checkbox id="only">仅看星点层（临时隐藏银河背景对比）</sp-checkbox></div>
+   <div id="psfOptions" style="display:none">
+    <div><sp-checkbox id="lockCore" checked>紧凑保护星核</sp-checkbox></div>
+    <div><sp-checkbox id="adaptive" checked>已有星晕自动减量</sp-checkbox></div>
+   </div>
+   <div id="followBox"><sp-checkbox id="followMask">跟随强化组蒙版</sp-checkbox></div>
    ${advBtn(3)}
    <div id="adv3" style="display:none">
     <div id="farBox">${sl('far','远晕占比',0,100,28)}</div>${sl('tint','光晕保色',0,100,95)}
@@ -1595,7 +1665,7 @@ async function unifiedDialog(src,data){
   </div>
  </div>
 
- <sp-divider size="S" style="margin-top:10px;margin-bottom:6px"></sp-divider>
+ <sp-divider size="S" style="margin-top:6px;margin-bottom:4px"></sp-divider>
  <sp-body id="status" size="XS">正在读取…</sp-body>
  <div style="display:flex;flex-direction:row;justify-content:flex-end;margin-top:8px">
   <sp-button id="reset" variant="secondary" quiet>恢复默认</sp-button>
@@ -1613,8 +1683,62 @@ async function unifiedDialog(src,data){
  let view1='mask',view2='fx',view3='on',boostLayers=3;
  const adv={1:false,2:false,3:false};
  let arch={hiProtect:.74,tailTrim:0,densityGate:0};
- const cropSize=Math.min(src.w,src.h,280);
- for(const id of ['spot','bpv']){$(id).width=cropSize;$(id).height=cropSize;}
+ const side=320;
+ const ports={2:{zoom:1},3:{zoom:1}};
+ const probes=[[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]];
+ let sampleIndex=0,dab=null,probeCache=null;
+ function cropBox(s,k,n){
+   const r=Math.min(src.w,src.h,n||Math.round(side/ports[k].zoom)),c=n?s:(ports[k].center||s);
+   return {x:Math.min(src.w-r,Math.max(0,Math.round(c.x-r/2))),y:Math.min(src.h-r,Math.max(0,Math.round(c.y-r/2))),w:r,h:r};
+ }
+ function showView(k,url,box,w,h){
+   const el=$(k===2?'bpv':'spot');
+   el.width=w;el.height=h;
+   el.style.width=w+'px';el.style.height=h+'px';
+   el.style.visibility='visible';el.src=url;
+   ports[k].box=box;
+ }
+ function localView(k,url,box){
+   const size=box.w*ports[k].zoom;
+   showView(k,url,box,size,size);
+ }
+ async function showMap(k){
+   const p=ports[k];
+   if(!p.loc)p.loc=await (k===2?withBoostHidden(src,()=>locator(src,side)):locator(src,side));
+   if(!alive||applied!==token)return;
+   showView(k,p.loc.url,{x:0,y:0,w:src.w,h:src.h},p.loc.w,p.loc.h);
+   $(k===2?'binfo1':'pos').textContent='原图定位 · 点击查看局部效果';
+   $(k===2?'binfo2':'bginfo').textContent='全图仅用于导航，不叠加新效果';
+   $('status').textContent='点击定位或切回局部倍率查看效果。';
+ }
+ async function sampleStars(){
+   if(probeCache)return probeCache;
+   const list=[];
+   const probe=async()=>{
+     for(const [fx,fy] of probes){
+       if(!alive||!manual||step!==2)return;
+       const center={x:Math.round(fx*src.w),y:Math.round(fy*src.h)};
+       const b=cropBox(center,2,240);
+       if(list.some(p=>p.key===b.x+'/'+b.y))continue;
+       const a=await pixels(src,b,useMultiPass);
+       const s=localPeak(a,b)||{...center,peak:0};
+       if(!list.some(p=>p.x===s.x&&p.y===s.y))list.push({...s,key:b.x+'/'+b.y});
+     }
+   };
+   if(useMultiPass)await withIsolatedStars(src,probe,{excludeBoost:true});else await probe();
+   if(list.length&&alive&&manual&&step===2)probeCache=list.sort((a,b)=>b.peak-a.peak);
+   return list;
+ }
+ async function getPatch(box){
+   const key=[box.x,box.y,box.w].join('/');
+   if(!bcache||bcache.key!==key){
+     const b=coreBounds(src,box);
+     const comp=await withBoostHidden(src,()=>pixels(src,box,true));
+     const star=useMultiPass?await withIsolatedStars(src,()=>pixels(src,b,true),{excludeBoost:true}):await pixels(src,b,false);
+     bcache={key,comp,star,b};
+   }
+   return bcache;
+ }
 
  function pickVal(id,def){
    const el=$(id);if(!el)return def;
@@ -1639,7 +1763,7 @@ async function unifiedDialog(src,data){
      if(!canStars)t+='（第 2、3 步暂不可用：'+(isUnscreen?'请先完成第 1 步。':(src.hasDupHalo?'已有可见柔焦层，请先隐藏旧柔焦层。':(data.softErr||'未检测到亮星。')))+'）';
      return t;
    }
-   if(step===2)return manual?'使用当前星点，不识别亮星。生成后在纯黑组蒙版上手动点亮。':'按亮星得分选取主星，生成中心最亮、边缘渐隐的柔边圆斑。';
+   if(step===2)return manual?'白笔试涂仅供预览，生成全黑组蒙版。星核强化越高，外围叠加越少。':'按亮星得分选取主星，生成中心最亮、边缘渐隐的柔边圆斑。';
    return (src.boostGroup?'已汇聚「星点塑型组 + 星点强化组」':'已读取')+'全部可见星点（不含背景）→ 顶层新建独立柔焦层，保护亮星核心。';
  }
  function syncUI(){
@@ -1678,8 +1802,11 @@ async function unifiedDialog(src,data){
    $('autoDab').variant=manual?'secondary':'accent';
    $('manualHint').style.display=manual?'block':'none';
    $('dabSettings').style.display=manual?'none':'block';
-   $('manualCard').style.display=manual?'block':'none';
-   $('dabPreview').style.display=manual?'none':'block';
+   $('v2_mask').textContent=manual?'试涂蒙版':'圆斑蒙版';
+   for(const k of [2,3]){
+     $('map'+k).variant=ports[k].map?'accent':'secondary';
+     for(const z of [1,2,4])$('z'+k+'x'+z).variant=!ports[k].map&&ports[k].zoom===z?'accent':'secondary';
+   }
    if(step===2)$('apply').textContent=manual?'生成纯黑蒙版组':'生成圆斑蒙版组';
    $('mhint').textContent=view1==='bg'?'去星背景参考：插件实际读取到的银河 / 天空亮度分布（星点已排除）。'
      :(maskAction==='adjust'?'白 = 保持强缩星（银河外），深灰 / 黑 = 减弱缩星（保护银河星点）。'
@@ -1724,7 +1851,7 @@ async function unifiedDialog(src,data){
  function getBoostOpts(){
    const so=getSoftOpts();
    return {manual,threshold:1.5,limit:Number($('bsel').value),feather:Number($('bfea').value)/10,strength:Number($('bgra').value)/100,
-     keep:Number($('keep').value)/100,layers:boostLayers,blendMode:pickVal('b2','screen'),opacity:Number($('bop').value)/100,
+     core:Number($('core').value)/100,keep:Number($('keep').value)/100,layers:boostLayers,blendMode:pickVal('b2','screen'),opacity:Number($('bop').value)/100,
      bgBoost:so.bgBoost,bgBlack:so.bgBlack,bgGamma:so.bgGamma,bgWhite:so.bgWhite,gradSub:so.gradSub,hiProtect:so.hiProtect,tailTrim:so.tailTrim,densityGate:so.densityGate};
  }
  function getMaskOpts(){
@@ -1735,10 +1862,6 @@ async function unifiedDialog(src,data){
      smoothness:Number($('msmo').value),protect:maskAction==='adjust'?Number($('mprot').value)/100:0,
      blendMode:pickVal('b1',defB1),maskAction
    };
- }
- function cropBox(s){
-   const r=cropSize;
-   return {x:Math.min(src.w-r,Math.max(0,Math.round(s.x-r/2))),y:Math.min(src.h-r,Math.max(0,Math.round(s.y-r/2))),w:r,h:r};
  }
  async function refreshMask(){
    const mo=getMaskOpts();
@@ -1754,9 +1877,25 @@ async function unifiedDialog(src,data){
  async function refreshBoost(){
    const bo=getBoostOpts();
    if(manual){
-     $('n').textContent='纯黑蒙版 · '+src.bitDepth+' 位';
-     $('manualSummary').textContent=boostLayers+' 层 · '+blendLabel(bo.blendMode)+' · '+Math.round(100*bo.opacity)+'%';
-     $('status').textContent='生成时不点亮任何星点。'+(src.boostGroup?'已有强化组会被隐藏。':'')+(selActive?'当前选区仍会限制画笔范围。':'');
+     $('n').textContent='白笔试涂 · 输出全黑蒙版 · '+src.bitDepth+' 位';
+     if(ports[2].map){await showMap(2);ready=true;return}
+     if(!dab){
+       const list=await sampleStars();
+       if(!alive||applied!==token||!list.length)return;
+       sampleIndex=(sampleIndex%list.length+list.length)%list.length;
+       dab=list[sampleIndex];
+     }
+     const box=cropBox(dab,2),patch=await getPatch(box);
+     if(!alive||applied!==token)return;
+     if(dab.snap)dab=localPeak(patch.star,patch.b,dab)||{...dab,snap:false};
+     const items=[{x:dab.x,y:dab.y,R:20,weight:1}];
+     const url=await encodeBoost(src,patch.comp,patch.star,box,items,bo,view2,patch.b);
+     if(!alive||applied!==token)return;
+     localView(2,url,box);
+     $('bnum').textContent=dab.key?'取样 '+(sampleIndex+1)+' / '+probeCache.length:'自选位置';
+     $('binfo1').textContent='试涂中心  X '+dab.x+'  Y '+dab.y+'  ·  柔边半径 20 px';
+     $('binfo2').textContent=dab.peak?'点击试涂  ·  拖动后松开平移  ·  在 PS 蒙版上绘制':'试涂位置未找到亮点，请点击星芯或切换取样。';
+     $('status').textContent='模拟白笔效果，生成时不点亮任何星点。'+(src.boostGroup?'已有强化组会被隐藏。':'')+(selActive?'当前选区会限制实际画笔。':'');
      ready=true;return;
    }
    const key=[bo.limit,bo.bgBoost,bo.bgBlack,bo.bgGamma,bo.bgWhite,bo.gradSub].join('/');
@@ -1773,21 +1912,16 @@ async function unifiedDialog(src,data){
      $('bnum').textContent='0 / 0';$('binfo1').textContent='';$('binfo2').textContent='';$('bpv').style.visibility='hidden';ready=false;return;
    }
    bi=(bi+bChosen.length)%bChosen.length;
-   const s=bChosen[bi],it=bItems[bi],box=cropBox(s);
-   const bkey=box.x+'/'+box.y;
-   if(!bcache||bcache.key!==bkey){
-     const comp=await withBoostHidden(src,()=>pixels(src,box,true));
-     const star=useMultiPass?await withIsolatedStars(src,()=>pixels(src,box,true),{excludeBoost:true}):await pixels(src,box,false);
-     bcache={key:bkey,comp,star};
-   }
-   const url=await encodeBoost(src,bcache.comp,bcache.star,box,bItems,bo,view2);
+   if(ports[2].map){await showMap(2);ready=true;return}
+   const s=bChosen[bi],it=bItems[bi],box=cropBox(s,2),patch=await getPatch(box);
+   const url=await encodeBoost(src,patch.comp,patch.star,box,bItems,bo,view2,patch.b);
    if(!alive||applied!==token)return;
-   $('bpv').style.visibility='visible';$('bpv').src=url;
+   localView(2,url,box);
    $('bnum').textContent=(bi+1)+' / '+bChosen.length;
-   $('binfo1').textContent='100%  ·  X '+Math.round(s.x)+'  Y '+Math.round(s.y)+'  ·  星半径 '+s.r.toFixed(1)+' px';
+   $('binfo1').textContent='入选星  X '+Math.round(s.x)+'  Y '+Math.round(s.y)+'  ·  星半径 '+s.r.toFixed(1)+' px';
    $('binfo2').textContent='中心强度 '+Math.round(it.weight*100)+'% · 半径 '+it.R.toFixed(1)+' px';
    $('status').textContent=view2==='mask'?'圆斑重叠时取较高值。生成后可用黑白画笔修整。'
-     :'将新建「星点强化组 · '+bo.layers+'层 · '+blendLabel(bo.blendMode)+'」（穿透 + 16 位黑蒙版），不修改下方任何图层。';
+     :'将新建「星点强化组 · '+bo.layers+'层 · '+blendLabel(bo.blendMode)+'」（穿透 + '+src.bitDepth+' 位圆斑蒙版），保留下方星层。';
    ready=true;
  }
  async function refreshSoft(){
@@ -1809,9 +1943,10 @@ async function unifiedDialog(src,data){
      $('number').textContent='0 / 0';$('pos').textContent='';$('bginfo').textContent='';$('spot').style.visibility='hidden';ready=false;return;
    }
    i=(i+chosen.length)%chosen.length;
-   const s=chosen[i],box=cropBox(s);
+   if(ports[3].map){await showMap(3);ready=opt.amount>0;return}
+   const s=chosen[i],box=cropBox(s,3);
    const needComp=!only||mask,needStar=only||mask;
-   const key=[box.x,box.y,needComp?1:0,needStar?1:0].join('/');
+   const key=[box.x,box.y,box.w,needComp?1:0,needStar?1:0].join('/');
    if(!cache||cache.key!==key){
      const compData=needComp?await pixels(src,box,true):null;
      const starData=needStar?(useMultiPass?await withIsolatedStars(src,()=>pixels(src,box,true)):await pixels(src,box,false)):null;
@@ -1821,9 +1956,9 @@ async function unifiedDialog(src,data){
    const baseData=mask?cache.compData:(only?cache.starData:cache.compData);
    const url=await encode(src,baseData,cache.starData,cache.selData,bgField,box,chosen,opt,display,solo,mask);
    if(!alive||applied!==token)return;
-   $('spot').style.visibility='visible';$('spot').src=url;
+   localView(3,url,box);
    $('number').textContent=(i+1)+' / '+chosen.length;
-   $('pos').textContent='100%  ·  X '+Math.round(s.x)+'   Y '+Math.round(s.y)+'   半径 '+s.r.toFixed(1)+' px';
+   $('pos').textContent='入选星  X '+Math.round(s.x)+'   Y '+Math.round(s.y)+'   半径 '+s.r.toFixed(1)+' px';
    const bgPct=Math.round((s.bgEff===undefined?s.bg||0:s.bgEff)*100),lvlPct=Math.round((s.bgWeight||0)*100),sg=(s.screenGain||1).toFixed(2);
    const selT=selActive?' · 选区 '+Math.round((s.sel||0)*100)+'%':'';
    $('bginfo').textContent=opt.bgBoost>0?'背景 '+bgPct+'% · 权重 '+lvlPct+'% · 增益 ×'+sg+selT:'背景 '+bgPct+'% · 背景补偿已关闭';
@@ -1866,7 +2001,7 @@ async function unifiedDialog(src,data){
    if(Number($('mwht').value)<Number($('mblk').value)+5)$('mwht').value=Number($('mblk').value)+5;
    token++;ready=false;$('apply').disabled=true;
    const o=getSoftOpts(),mo=getMaskOpts(),bo=getBoostOpts();
-   for(const [id,name] of Object.entries({keep:'高光保色',far:'远晕占比',tint:'光晕保色'}))$(id+'label').textContent=name+'　'+$(id).value+'%';
+   for(const [id,name] of Object.entries({core:'星核强化',keep:'高光保色',far:'远晕占比',tint:'光晕保色'}))$(id+'label').textContent=name+'　'+$(id).value+'%';
    $('amtlabel').textContent='柔焦强度　'+Math.round(o.amount*100)+'%';
    $('sizelabel').textContent='扩散范围　'+o.range.toFixed(2)+' ×';
    $('sellabel').textContent='亮星门槛　'+o.threshold.toFixed(1);
@@ -1889,9 +2024,9 @@ async function unifiedDialog(src,data){
    refresh();
  }
  markSoftPreset('auto');
- const prefs=['keep','far','tint','amt','size','sel','bsel','bop','bfea','bgra','mprot'];
+ const prefs=['core','keep','far','tint','amt','size','sel','bsel','bop','bfea','bgra','mprot'];
  try{
-   const p=JSON.parse(localStorage.getItem('starsoft.053')||localStorage.getItem('starsoft.052')||localStorage.getItem('starsoft.051')||'{}');
+   const p=JSON.parse(localStorage.getItem('starsoft.060')||localStorage.getItem('starsoft.053')||localStorage.getItem('starsoft.052')||localStorage.getItem('starsoft.051')||'{}');
    if(p.model==='psf')softModel='psf';
    $('lockCore').checked=p.lockCore!==false;$('adaptive').checked=p.adaptive!==false;
    for(const k of prefs)if(Number.isFinite(p[k]))$(k).value=p[k];
@@ -1904,8 +2039,8 @@ async function unifiedDialog(src,data){
  for(const id of ['lockCore','adaptive','followMask'])on(id,'change',update);
  for(const k of [1,2,3])on('st'+k,'click',()=>{if(k===1||canStars){step=k;loadErr=null;update()}});
  for(const k of [1,2,3])on('adv'+k+'btn','click',()=>{adv[k]=!adv[k];syncUI()});
- for(const mode of ['manual','autoDab'])on(mode,'click',()=>{manual=mode==='manual';bi=0;update()});
- for(const id of ['keep','far','tint','amt','size','sel','bsel','bfea','bgra','bop']){on(id,'change',update);on(id,'input',update)}
+ for(const mode of ['manual','autoDab'])on(mode,'click',()=>{manual=mode==='manual';resetPort(2);bi=0;update()});
+ for(const id of ['core','keep','far','tint','amt','size','sel','bsel','bfea','bgra','bop']){on(id,'change',update);on(id,'input',update)}
  for(const id of ['only','b1','b2','b3'])on(id,'change',update);
  const onManualSoft=()=>{if(softPreset!=='custom')markSoftPreset('custom');update()};
  for(const id of ['bgboost','bgblk','bggam','bgwht','grad']){on(id,'change',onManualSoft);on(id,'input',onManualSoft)}
@@ -1922,15 +2057,70 @@ async function unifiedDialog(src,data){
  }
  on('v1_mask','click',()=>{view1='mask';update()});
  on('v1_bg','click',()=>{view1='bg';update()});
- for(const v of ['fx','mask','before'])on('v2_'+v,'click',()=>{view2=v;update()});
- for(const v of ['on','off','solo','mask'])on('v3_'+v,'click',()=>{view3=v;update()});
+ for(const v of ['fx','mask','before'])on('v2_'+v,'click',()=>{ports[2].map=false;view2=v;update()});
+ for(const v of ['on','off','solo','mask'])on('v3_'+v,'click',()=>{ports[3].map=false;view3=v;update()});
  for(let k=1;k<=5;k++)on('L'+k,'click',()=>{boostLayers=k;update()});
- on('prev','click',()=>{i--;update()});on('next','click',()=>{i++;update()});
- on('bprev','click',()=>{bi--;update()});on('bnext','click',()=>{bi++;update()});
+ function resetPort(k){
+   ports[k].center=null;ports[k].map=false;
+ }
+ function setZoom(k,z){
+   ports[k].zoom=z;ports[k].map=false;update();
+ }
+ for(const k of [2,3]){
+   const id=k===2?'bpv':'spot',p=ports[k];
+   for(const z of [1,2,4])on('z'+k+'x'+z,'click',()=>setZoom(k,z));
+   on('map'+k,'click',()=>{p.map=!p.map;update()});
+   on('home'+k,'click',()=>{resetPort(k);update()});
+   let held=null,down=null;
+   function hold(){
+     if(held||p.map)return;
+     held=k===2?view2:view3;
+     if(k===2)view2='before';else view3='off';
+     update();
+   }
+   function release(){
+     if(!held)return;
+     if(k===2)view2=held;else view3=held;
+     held=null;update();
+   }
+   function start(e){
+     if(down||!p.box||busy)return;
+     down={x:e.clientX,y:e.clientY,b:p.box,rect:$(id).getBoundingClientRect()};
+   }
+   function end(e){
+     if(!down)return;
+     const {x,y,b,rect}=down;down=null;
+     if(!rect.width||!rect.height)return;
+     const dx=e.clientX-x,dy=e.clientY-y;
+     if(!p.map&&Math.hypot(dx,dy)>4){
+       p.center={x:b.x+b.w*(.5-dx/rect.width),y:b.y+b.h*(.5-dy/rect.height)};
+     }else{
+       const point={x:Math.min(src.w-1,Math.max(0,Math.round(b.x+(x-rect.left)*b.w/rect.width))),
+         y:Math.min(src.h-1,Math.max(0,Math.round(b.y+(y-rect.top)*b.h/rect.height)))};
+       if(k===2&&manual)dab={...point,snap:true};
+       if(p.map||k!==2||!manual)p.center=point;
+       else p.center={x:b.x+b.w/2,y:b.y+b.h/2};
+       p.map=false;
+     }
+     update();
+   }
+   for(const ev of ['pointerdown','mousedown']){on('hold'+k,ev,hold);on(id,ev,start)}
+   for(const ev of ['pointerup','mouseup']){on('hold'+k,ev,release);on(id,ev,end)}
+   for(const ev of ['pointerleave','mouseleave','pointercancel']){
+     on('hold'+k,ev,release);on(id,ev,()=>{down=null});
+   }
+ }
+ on('prev','click',()=>{resetPort(3);i--;update()});on('next','click',()=>{resetPort(3);i++;update()});
+ function browse(delta){
+   resetPort(2);
+   if(manual){sampleIndex+=delta;dab=null}else bi+=delta;
+   update();
+ }
+ on('bprev','click',()=>browse(-1));on('bnext','click',()=>browse(1));
  on('reset','click',()=>{
    if(step===1){applyMaskPreset('auto');setPick('b1',defB1);view1='mask';if(isAdj)$('mprot').value=78;}
-   else if(step===2){manual=true;$('keep').value=60;$('bsel').value=30;$('bfea').value=15;$('bgra').value=70;$('bop').value=100;boostLayers=3;setPick('b2','screen');view2='fx';}
-   else{softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;$('followMask').checked=false;$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
+   else if(step===2){resetPort(2);ports[2].zoom=1;manual=true;dab=null;sampleIndex=0;$('core').value=0;$('keep').value=60;$('bsel').value=30;$('bfea').value=15;$('bgra').value=70;$('bop').value=100;boostLayers=3;setPick('b2','screen');view2='fx';}
+   else{resetPort(3);ports[3].zoom=1;softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;$('followMask').checked=false;$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
    update();
  });
  on('apply','click',()=>{
@@ -1938,12 +2128,12 @@ async function unifiedDialog(src,data){
    if(step===1)value={action:'mask',opt:getMaskOpts()};
    else if(step===2)value={action:'boost',chosen:manual?[]:bChosen,opt:getBoostOpts()};
    else value={action:'soft',chosen,opt:getSoftOpts()};
-   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:boostLayers,b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.053',JSON.stringify(p))}catch(_){}
+   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:boostLayers,b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.060',JSON.stringify(p))}catch(_){}
    d.close('apply');
  });
  on('cancel','click',()=>{alive=false;d.close('cancel')});
  try{
-   const shown=d.uxpShowModal({title:'StarSoft  '+VERSION+'   /   '+String(src.doc.name).slice(0,24)+'   /   '+String(src.layer.name).slice(0,28),resize:'none',size:{width:700,height:740}});
+   const shown=d.uxpShowModal({title:'StarSoft  '+VERSION+'   /   '+String(src.doc.name).slice(0,24)+'   /   '+String(src.layer.name).slice(0,28),resize:'none',size:{width:788,height:740}});
    update();await shown;
  }finally{alive=false;data.closed=true;try{await activePreview}finally{d.remove()}}
  return value;

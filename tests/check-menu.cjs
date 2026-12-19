@@ -366,6 +366,7 @@ const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   core: { executeAsModal: async (fn, opt) => { assert.ok(opt.interactive); return fn(ctx); } },
   imaging: {
     getPixels: async q => {
+      if(q.targetSize)return {imageData:{...q.targetSize,dispose(){}}};
       const { left, top, width, height } = q.sourceBounds;
       const bgOn = starlessLayer.visible && doc.layers.includes(starlessLayer);
       const starsOn = doc.layers.some(l => l.id !== starlessLayer.id && l.visible);
@@ -720,6 +721,25 @@ assert.equal(typeof starSoftCmd, 'function');
       async uxpShowModal(){
         await wait();
         assert.equal(scans,0);assert.ok(!nodes.apply.disabled,nodes.status.textContent);
+        assert.ok(nodes.bpv.src);
+        nodes.core.value=65;nodes.core.input();await wait();
+        assert.match(nodes.corelabel.textContent,/65/);
+        nodes.z2x4.click();await wait();
+        assert.equal(nodes.z2x4.variant,'accent');
+        nodes.hold2.pointerdown();await wait();
+        assert.equal(nodes.v2_before.variant,'accent');
+        nodes.hold2.pointerup();await wait();
+        assert.equal(nodes.v2_fx.variant,'accent');
+        nodes.map2.click();await wait();
+        assert.match(nodes.binfo1.textContent,/定位/);
+        const img=nodes.bpv;
+        img.getBoundingClientRect=()=>({left:0,top:0,width:img.width,height:img.height});
+        img.pointerdown({clientX:72,clientY:48});img.pointerup({clientX:72,clientY:48});await wait();
+        assert.match(nodes.binfo1.textContent,/试涂中心/);
+        img.pointerdown({clientX:164,clientY:140});img.pointerup({clientX:124,clientY:160});await wait();
+        nodes.bnext.click();await wait();
+        assert.equal(scans,0);
+        assert.ok(!nodes.apply.disabled,nodes.status.textContent);
         if(auto){
           nodes.autoDab.click();await wait();assert.ok(scans>0);assert.ok(nodes.bpv.src,nodes.status.textContent);
           for(const k of [1,3,2]){
@@ -743,7 +763,7 @@ assert.equal(typeof starSoftCmd, 'function');
         nodes.apply.click();
       }
     })};
-    const result=await realDialog(src,data);assert.equal(result.opt.manual,!auto);return result;
+    const result=await realDialog(src,data);assert.equal(result.opt.manual,!auto);assert.equal(result.opt.core,.65);return result;
   };
   vm.runInNewContext('unifiedDialog=manualTest;',api);
   await starSoftCmd();assert.deepEqual(alerts,[]);
@@ -856,5 +876,5 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
-  console.log('PASS 0.5.4 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
+  console.log('PASS 0.6.0 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

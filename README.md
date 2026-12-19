@@ -1,6 +1,6 @@
 # StarSoft
 
-[![Version](https://img.shields.io/badge/version-0.5.4-1473e6.svg)](plugin/manifest.json)
+[![Version](https://img.shields.io/badge/version-0.6.0-1473e6.svg)](plugin/manifest.json)
 [![Photoshop](https://img.shields.io/badge/Photoshop-25.0%2B%20(2024--2026)-31A8FF.svg)](plugin/manifest.json)
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
@@ -37,12 +37,12 @@
 
 - **三步自动感知向导**：打开面板自动识别当前文档的图层进度（未分星层 → 第 1 步；已有缩星组/缩星曲线 → 第 2 步；已有强化组 → 第 3 步），已完成步骤自动标绿，支持随时跳步或重做。
 - **第 1 步 · 银河分区缩星**：基于去星背景亮度生成 16 位纯黑白银河蒙版，自动将「银河内星层（轻缩）+ 银河外星层（强缩）+ 原始星点（隐藏备份）」归入单一 `星点分层塑型组`；支持对已有缩星曲线直接写入 16 位反向保护蒙版，并提供独立的「蒙版地平渐变扣除」压制低仰角气辉与选区内独立黑/白场统计。
-- **第 2 步 · 亮星层次强化**：默认**零扫描秒开纯黑蒙版模式**——自动无损拷贝缩星后的全部可见星点（不含背景）、可选高光等比保色（防多叠层死白）、复制 1–5 层并打包为 `穿透` 组 + 16 位全黑蒙版，随后自动切至组蒙版与白色柔边画笔供手工点亮主星；另提供可选的「自动圆斑」按银河背景补偿打底。
+- **第 2 步 · 亮星层次强化** 支持手动试涂或自动圆斑。新增星核强化滑块与局部对比，输出 1–5 层独立穿透组和可编辑蒙版。保留原星层，重复生成会隐藏旧强化组。
 - **第 3 步 · 亮星光学柔焦**：自动汇聚「星点分层塑型组 + 星点强化组」全部可见星点（完全排除背景，无需盖印合并），提供双模型实时切换：
   - **经典柔焦**：双尺度 Moffat 光晕，远晕宽柔、支持独立调节远晕占比与保色；
   - **PSF 星晕** 根据当前星层估计已有星翼，使用双尺度 Moffat 轮廓和强度软压缩。星肩会参与融合，半高宽可能略有增加。
   - **跟随强化组蒙版**：经典柔焦与 PSF 星晕均支持按第 2 步手绘蒙版的星心灰度联动控制柔焦强度，星晕自然超出笔刷边缘。
-- **全步骤自选混合模式**：支持 5 种黑底全透明「变亮组」混合模式（`滤色` / `颜色减淡` / `线性减淡(添加)` / `变亮` / `浅色`），预览窗口按所选模式实时模拟，羽化边界零暗环。
+- **全步骤自选混合模式**：支持 5 种黑底全透明「变亮组」混合模式（`滤色` / `颜色减淡` / `线性减淡(添加)` / `变亮` / `浅色`），预览窗口按所选模式实时模拟，请以 PS 合成结果为准。
 - **零外部依赖 · 16 位分块确定性计算**：纯 JavaScript 实现，1024×1024 分块 + 112px 重叠带处理 45MP+ 16 位大图无缝拼接，支持 Photoshop 单步历史撤销（`Ctrl+Z` / `Cmd+Z`）。
 
 ---
@@ -65,19 +65,19 @@
 
 | 文件 | 适用平台 / 场景 | 说明 |
 | :--- | :--- | :--- |
-| `StarSoft-0.5.4-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
-| `StarSoft-0.5.4-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
-| `StarSoft-0.5.4.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
+| `StarSoft-0.6.0-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
+| `StarSoft-0.6.0-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
+| `StarSoft-0.6.0.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
 | `StarSoft.psjs` | Win / macOS（免安装） | 单文件 UXP 脚本，通过 PS **文件 → 脚本 → 浏览** 直接运行 |
 
 ### Windows
-1. 下载并完整解压 `StarSoft-0.5.4-Windows.zip`。
+1. 下载并完整解压 `StarSoft-0.6.0-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别各盘符 Photoshop 目录、清理旧版残留并安装启用）。
-3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.5.4`。
+3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.6.0`。
 4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 4 个文件到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
-1. 下载并解压 `StarSoft-0.5.4-macOS.zip`。
+1. 下载并解压 `StarSoft-0.6.0-macOS.zip`。
 2. 将包内的 **`com.xming.starsoft.local`** 文件夹直接复制到：
    ```text
    /Applications/Adobe Photoshop 2026/Plug-ins/
@@ -88,11 +88,20 @@
 
 ## 使用工作流
 
+### 亮星试涂与局部预览
+
+第 2 步默认用局部取样试涂，不需要全图扫星。先在「全图定位」点选主星，再切到 200% 或 400% 检查星芯与星肩。拖动预览后松开平移，按住对比查看处理前的同一位置。手动模式点击局部图会模拟一次半径 20 像素的柔边白笔，点击新位置会替换上一次试涂。生成时组蒙版仍为全黑，回到 Photoshop 再用白笔点亮、黑笔擦除。自动圆斑模式沿用原有筛选与灰度规则。
+
+「星核强化」默认 0%，此时沿用旧版叠层。初次建议用 1 层滤色、高光保色 60%、星核强化 40% 试调。星核强化会提高有余量的局部亮峰，减少外围叠加。星芯已白时，优先减少叠层或降低组不透明度。要复制原星点像素，请把星核强化和高光保色都归零。
+
+全图定位只显示本次效果前的底图。局部效果根据文档像素模拟，预览经过 JPEG 编码，显示色彩、选区、笔刷和混合设置可能造成差异。最终以 Photoshop 画布为准。第 3 步会读取已生成且可见的强化组，需要手动模式的试涂生效时，请先实际绘制组蒙版。
+
+
 ### 1. 自动状态识别与三步流转
 
 ```mermaid
 flowchart LR
-    Open["打开 StarSoft 0.5.4"] --> Detect{"识别当前图层"}
+    Open["打开 StarSoft 0.6.0"] --> Detect{"识别当前图层"}
     Detect -->|"原始星点 / 缩星曲线 / 双层反滤色"| S1["① 银河分区缩星"]
     Detect -->|"星点分层塑型组 / 带剪贴曲线星层"| S2["② 亮星层次强化"]
     Detect -->|"可见星点强化组"| S3["③ 亮星光学柔焦"]
@@ -120,7 +129,7 @@ flowchart LR
 | 步骤 | 核心控件 | 说明与建议 |
 | :--- | :--- | :--- |
 | **① 银河分区缩星** | `银河类型预设`（通用 / 夏银拱 / 冬银拱）<br>`银河范围（黑场）` / `羽化平滑`<br>`蒙版地平渐变扣除`（高级区） | 通用档默认地平渐变 `0%`，夏/冬银拱预设分别为 `20%` / `75%`；大地景构图可先点 PS **选择 → 天空**，自动色阶将仅统计选区内天空；已有蒙版默认受保护需勾选「允许替换」。 |
-| **② 亮星层次强化** | `纯黑 · 手动点亮` / `自动圆斑`<br>`叠层数量 (1–5)` / `叠层混合模式`<br>`高光保色 (0–100%)` / `组不透明度` | 默认 3 层 `滤色` + 纯黑蒙版（零扫描秒开），`高光保色` 设为 `0%` 保留原始像素；切到「自动圆斑」时自动接入银河背景补偿排序。 |
+| **② 亮星层次强化** | 星核强化 / 高光保色 / 混合模式 / 叠层数量 / 组不透明度 | 默认 3 层滤色、星核强化 0%、纯黑蒙版。自动圆斑按背景补偿得分排序。 |
 | **③ 亮星光学柔焦** | `经典柔焦` vs `PSF 星晕`<br>`强度` / `扩散范围` / `亮星门槛`<br>`跟随强化组蒙版` / `银河亮星补偿` | **经典柔焦**偏宽柔远晕（可调 `远晕占比`）；**PSF 星晕**默认 `240% / 1.25× / 95% 保色`，保护缩星后的星核紧凑感；两模型均支持跟随第 2 步手绘蒙版。 |
 
 ---
@@ -153,9 +162,9 @@ flowchart LR
 │   ├── compare-psf.cjs             # 可选本地 16 位样片 PSF vs 经典柔焦 FWHM 回归对比
 │   └── metrics.json                # 基线度量数据
 ├── StarSoft.psjs                   # 构建产物：单文件可执行 UXP 脚本
-├── StarSoft-0.5.4.ccx              # 构建产物：Creative Cloud 安装包
-├── StarSoft-0.5.4-Windows.zip      # 构建产物：Windows 完整发行包
-├── StarSoft-0.5.4-macOS.zip        # 构建产物：macOS 完整发行包
+├── StarSoft-0.6.0.ccx              # 构建产物：Creative Cloud 安装包
+├── StarSoft-0.6.0-Windows.zip      # 构建产物：Windows 完整发行包
+├── StarSoft-0.6.0-macOS.zip        # 构建产物：macOS 完整发行包
 └── StarSoft-compare.png            # 效果对比图
 ```
 
@@ -164,7 +173,7 @@ flowchart LR
 1. **关注点严格分离**：`plugin/engine.js` 为纯确定性计算内核（可在 Node.js 离线单测与 UXP 浏览器环境直接复用），`plugin/main.js` 仅负责 Photoshop Imaging/Action API 编排与 Spectrum UXP 弹窗交互。
 2. **16 位无缝分块管线**：所有像素读/写统一采用 1024×1024 分块、112px 探测边界缓冲与 `fullRange: true` 16 位缓冲，并在分块接缝处通过自动化测试校验像素级一致。
 3. **原子历史与资源释放**：所有文档写入操作均包裹在 `hostControl.suspendHistory / resumeHistory` 中，失败自动回滚；所有 `ImageData` 均在 `try / finally` 中显式 `dispose()`；`withIsolatedStars` / `withHiddenStars` 使用嵌套 `finally` 保证混合模式与可见性零泄漏。
-4. **按需懒加载与缓存复用**：第 2 步纯黑模式零扫描秒开；从第 1 步切换到第 3 步直接复用已生成的 `bgField`，避免重复执行全图背景 Pass 1 扫描；`followBoostMask` 完整兼容 Photoshop 稀疏裁剪 `sourceBounds` 与空蒙版分块。
+4. **按需懒加载与缓存复用**：第 2 步纯黑模式只做局部取样；从第 1 步切换到第 3 步直接复用已生成的 `bgField`，避免重复执行全图背景 Pass 1 扫描；`followBoostMask` 完整兼容 Photoshop 稀疏裁剪 `sourceBounds` 与空蒙版分块。
 
 ---
 
@@ -178,6 +187,7 @@ node scripts/build.cjs
 
 # 2. 运行全套自动化测试
 node tests/check-menu.cjs
+node tests/core.cjs
 node tests/optics.cjs
 node tests/psf.cjs
 node tests/real.cjs
@@ -189,6 +199,7 @@ node tests/compare-psf.cjs
 | 测试脚本 | 验证范围 | 外部依赖 |
 | :--- | :--- | :--- |
 | `tests/check-menu.cjs` | 产物同步、单步回滚、三步向导交互、稀疏蒙版读回、双模型跟随蒙版、背景场复用、接缝一致性 | 无 |
+| `tests/core.cjs` | 星核强化零值兼容、RGB 比例、弱信号、星肩和分块一致性 | 无 |
 | `tests/optics.cjs` | 双尺度光晕剖面、地平渐变扣除、圆斑蒙版单调性、200% 背景补偿增益与保色单调性 | 无 |
 | `tests/psf.cjs` | PSF 星核紧凑保护、无黑沟单调性、无平顶白圈、Moffat 星翼拟合减量、弱邻星无黑洞、弥散结抑制、分块接缝 | 无 |
 | `tests/real.cjs` | 大图扫星与自动圆斑筛选（无本地样片时自动切换为确定性合成星场） | 可选本地样片目录 |
@@ -209,6 +220,8 @@ node tests/compare-psf.cjs
 ---
 
 ## 更新日志
+
+- **0.6.0** 新增星核强化、白笔试涂、全图定位、局部倍率和平移对比，保留经典与 PSF 双模型。[验证说明](tests/validation-0.6.0.md)
 
 - **0.5.4** 修复独立星层切换步骤后背景和选区重复累加。将临时预览与生成历史分离，关闭向导时停止后续扫描。保留 0.5.3 的两套柔焦模型和默认参数。[查看全尺寸验证报告](tests/validation-0.5.4.md)
 - **0.5.3**：修复 `followBoostMask` 稀疏裁剪/全黑蒙版 `sourceBounds` 兼容问题；重构 `PSF 星晕` 为星肩平滑承接 + 前置软压缩的紧致陡降双尺度 Moffat 模型（开放高强度且彻底消除强档黑沟断裂、平顶白圈与灰雾感，保持星核比经典更紧致、弱邻星不挖黑洞与 `adaptive=false` 弥散结抑制）；`跟随强化组蒙版` 扩展至经典柔焦与 PSF 双模型通用；修复原始星点层默认落第 1 步、自动圆斑接入银河补偿、第 1→3 步复用背景场、`selectBrush` 硬度静默容错及 Windows 安装器循环清理旧版残留。
