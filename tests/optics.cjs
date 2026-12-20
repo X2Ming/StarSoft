@@ -20,4 +20,20 @@ const f={gw:2,gh:1,lum:[0,.35],grad:[0,.32],ha:[0,0],density:[1,1]};
 const w=E.buildMaskGrid(f,{...E.PRESETS.winter,smoothness:0});
 assert.equal(w[0],0);
 assert.ok(w[1]<E.buildMaskGrid(f,{...E.PRESETS.winter,smoothness:0,gradSub:0})[1]);
-console.log('PASS optical profile, gradient, radial mask, overlaps, seams, 200% compensation');
+// Magnitude-graded auto-boost mask: uniform at grade=0, monotonic hierarchy at grade=0.6, immune to single ultra-bright outlier.
+{
+ const stars=[
+   {x:100,y:100,r:14,scoreEff:80,sel:1},   // single mega-bright outlier (e.g. Vega/Venus)
+   {x:200,y:100,r:9,scoreEff:14,sel:1},    // normal 1st-mag anchor
+   {x:300,y:100,r:6,scoreEff:6.5,sel:1},   // 2nd-mag star
+   {x:400,y:100,r:4,scoreEff:3.0,sel:1},   // 3rd-mag star
+   {x:500,y:100,r:2.5,scoreEff:1.6,sel:1}  // threshold 4th-mag star
+ ];
+ const flat=E.prepareBoost(stars,{strength:.8,grade:0,threshold:1.5,limit:10});
+ assert.ok(flat.every(it=>Math.abs(it.weight-.8)<1e-6),'grade=0 must be uniform');
+ const graded=E.prepareBoost(stars,{strength:.8,grade:.6,threshold:1.5,limit:10});
+ assert.ok(Math.abs(graded[0].weight-.8)<1e-6 && Math.abs(graded[1].weight-.8)<1e-6,'95th-percentile anchor keeps normal 1st-mag star at full strength despite mega outlier');
+ assert.ok(graded[1].weight>graded[2].weight && graded[2].weight>graded[3].weight && graded[3].weight>graded[4].weight,'graded boost weights must decrease strictly by magnitude');
+ assert.ok(graded[4].weight<.45*.8 && graded[4].weight>.2*.8,'4th-mag star gets gentle accent rather than zero or full blast');
+}
+console.log('PASS optical profile, gradient, radial mask, magnitude grading, overlaps, seams, 200% compensation');

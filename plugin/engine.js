@@ -326,31 +326,66 @@ const StarSoft = (()=>{
    }
    return out;
  }
- // Only shape the new copies. One RGB multiplier per pixel, relative to a
- // local peak, so a medium star need not be as bright as the strongest star.
- const corePad=6;
- // A tapered reference avoids a square cutoff at the perimeter of a close pair.
- const coreWeights=Array.from({length:2*corePad+1},(_,i)=>1-smooth(3,corePad+1,Math.abs(i-corePad)));
+ // Only shape the new copies. One RGB multiplier per pixel, relative to an
+ // isotropic circular (L2) local peak so round stars stay round at all angles.
+ const corePad=10;
+ const coreDx=[],coreDy=[],coreWt=[];
+ for(let dy=-corePad;dy<=corePad;dy++)for(let dx=-corePad;dx<=corePad;dx++){
+   const d=Math.hypot(dx,dy);
+   if(d<=corePad){
+     const wt=1-smooth(3.5,corePad+.5,d);
+     if(wt>0){coreDx.push(dx);coreDy.push(dy);coreWt.push(wt)}
+   }
+ }
+ const kLen=coreDx.length,kDx=Int8Array.from(coreDx),kDy=Int8Array.from(coreDy),kWt=Float32Array.from(coreWt);
  function boostPixels(rgb,keep,core,w){
    if(!(core>0))return protectRGB(rgb,keep);
-   const amount=clip(core),h=rgb.length/(3*w);
+   const baseAmt=clip(core),extra=clip(core-1),h=rgb.length/(3*w);
    if(!(w>0&&Number.isInteger(h)))throw Error('强化区域尺寸不符');
-   const row=new Float32Array(w*h),out=new Uint16Array(rgb.length);
-   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-     const p=y*w+x;
-     let m=0;
-     for(let i=3*(p-Math.min(x,corePad)),end=3*(p+Math.min(w-1-x,corePad));i<=end;i+=3)
-       m=Math.max(m,Math.max(rgb[i],rgb[i+1],rgb[i+2])*coreWeights[i/3-p+corePad]);
-     row[p]=m;
+   const n=w*h,hiBuf=new Uint16Array(n),out=new Uint16Array(rgb.length);
+   for(let p=0,j=0;p<n;p++,j+=3){
+     const a=rgb[j],b=rgb[j+1],c=rgb[j+2];
+     hiBuf[p]=a>b?(a>c?a:c):(b>c?b:c);
    }
-   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-     const p=y*w+x,j=3*p,hi=Math.max(rgb[j],rgb[j+1],rgb[j+2]);
-     if(!hi)continue;
-     let peak=0;
-     for(let i=p-w*Math.min(y,corePad),end=p+w*Math.min(h-1-y,corePad);i<=end;i+=w)peak=Math.max(peak,row[i]*coreWeights[(i-p)/w+corePad]);
-     const v=hi/65535,focus=smooth(.56,.98,hi/peak)*smooth(.1,.32,v);
-     const k=1+amount*(.75*(1-v)*focus-.96*(1-focus));
-     for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*k);
+   const lowK=1-.74*baseAmt;
+   const kOff=new Int32Array(kLen);
+   for(let m=0;m<kLen;m++)kOff[m]=kDy[m]*w+kDx[m];
+   for(let y=0;y<h;y++){
+     const innerY=y>=corePad&&y<h-corePad;
+     for(let x=0;x<w;x++){
+       const p=y*w+x,hi=hiBuf[p];
+       if(!hi)continue;
+       const j=3*p,v=hi/65535;
+       // Low-signal pixels (v <= 0.10) stay suppressed even at core > 100%, skipping 99%+ of star-layer pixels in O(1).
+       if(v<=.1){
+         for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*lowK);
+         continue;
+       }
+       let peak=hi;
+       if(innerY&&x>=corePad&&x<w-corePad){
+         for(let m=0;m<kLen;m++){
+           const val=hiBuf[p+kOff[m]]*kWt[m];
+           if(val>peak)peak=val;
+         }
+       }else{
+         for(let m=0;m<kLen;m++){
+           const nx=x+kDx[m],ny=y+kDy[m];
+           if(nx<0||nx>=w||ny<0||ny>=h)continue;
+           const val=hiBuf[ny*w+nx]*kWt[m];
+           if(val>peak)peak=val;
+         }
+       }
+       const focus=smooth(.54,.98,hi/peak)*smooth(.1,.32,v);
+       let k=1+baseAmt*(.95*(1-v)*focus-.74*(1-focus));
+       if(extra>0){
+         // Above 100%, smoothly lift core + inner colored shoulder asymptotically toward 1.0 while preserving exact RGB hue.
+         const v1=clip(v*k);
+         const zone=smooth(.32,.88,hi/peak)*smooth(.1,.28,v);
+         const v2=v1+(1-v1)*(1-Math.exp(-2.2*extra*zone));
+         k=v2/v;
+       }
+       for(let c=j;c<j+3;c++)out[c]=Math.min(65535,Math.round(rgb[c]*k));
+     }
    }
    return protectRGB(out,keep);
  }
@@ -453,12 +488,12 @@ const StarSoft = (()=>{
     if(p<minP||p<.65*(peak-floor))return;
     const half=floor+.5*p;
     let last=center,r=0;
-    for(let i=2;i<=28;i++){
+    for(let i=2;i<=38;i++){
      let m=med(x,y,i);
      if(m<=half){r=i-1+clip((last-half)/Math.max(.0001,last-m));break}
      last=m;
     }
-    if(r<1.65||r>26)return;
+    if(r<1.65||r>36)return;
     let inner=samples(x,y,.71*r),outer=samples(x,y,1.65*r);
     if(inner.length<17||outer.length<15||inner[Math.floor(inner.length*.2)]<floor+.32*p||outer[Math.floor(.56*outer.length)]>floor+.54*p)return;
     const bgInfo=(BY||hasField)?sampleBg(x,y,r,floor):{bg:0,ha:0};
@@ -703,13 +738,33 @@ const StarSoft = (()=>{
     return 1-(1-b)*(1-s);
   }
   // Overlap uses the strongest dab. No holes, no accumulation.
+  // Optional log-flux magnitude grading (grade in [0..1]) uses 95th-percentile anchor
+  // so one ultra-bright star/planet never crushes the rest of the bright stars.
   function prepareBoost(chosen,opt={}){
     if(opt.manual)return [];
     const radius=opt.feather||1.5,weight=clip(opt.strength===undefined?.70:opt.strength);
-    return chosen.slice(0,opt.limit||30).map(s=>({
-      x:Math.round(s.x),y:Math.round(s.y),r:s.r,R:Math.max(2,s.r*radius),
-      weight:weight*(s.sel===undefined?1:clip(s.sel))
-    }));
+    const grade=clip(opt.grade===undefined?0:opt.grade);
+    const list=chosen.slice(0,opt.limit||30);
+    if(!list.length)return [];
+    let hi=0,lo=0,span=1;
+    const logScore=s=>Math.log(Math.max(1e-3,s.scoreEff===undefined?(s.score||1):s.scoreEff));
+    if(grade>0){
+      const logs=list.map(logScore).sort((a,b)=>a-b);
+      const n=logs.length;
+      hi=n>=3?logs[Math.min(n-2,Math.floor((n-1)*.95))]:logs[n-1];
+      lo=Math.min(logs[0],Math.log(Math.max(.5,opt.threshold||1.5)));
+      span=Math.max(.35,hi-lo);
+    }
+    const floor=Math.max(.10,1-1.15*grade),gamma=1+1.1*grade;
+    return list.map(s=>{
+      const u=(grade>0&&list.length>1)?clip(1-(hi-logScore(s))/span):1;
+      const magScale=grade>0?(floor+(1-floor)*Math.pow(u,gamma)):1;
+      return {
+        x:Math.round(s.x),y:Math.round(s.y),r:s.r,R:Math.max(2,s.r*radius),
+        weight:weight*magScale*(s.sel===undefined?1:clip(s.sel)),
+        rank:u
+      };
+    });
   }
   function renderBoostMaskF(items,box){
     const out=new Float32Array(box.w*box.h);
@@ -738,7 +793,7 @@ const StarSoft = (()=>{
   // Simulate PS pass-through group: N star copies (blend mode) over composite, mixed by group mask * opacity.
   function compositeBoost(comp,star,maskF,mode='screen',layers=3,opacity=1){
     const out=new Uint16Array(comp.length);
-    const n=Math.max(1,Math.min(5,Math.round(layers)));
+    const n=Math.max(1,Math.min(10,Math.round(layers)));
     const lum=(r,g,b)=>.3*r+.59*g+.11*b;
     for(let p=0,j=0;p<maskF.length;p++,j+=3){
       const m=clip(maskF[p]*opacity);

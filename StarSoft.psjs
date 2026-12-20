@@ -326,31 +326,66 @@ const StarSoft = (()=>{
    }
    return out;
  }
- // Only shape the new copies. One RGB multiplier per pixel, relative to a
- // local peak, so a medium star need not be as bright as the strongest star.
- const corePad=6;
- // A tapered reference avoids a square cutoff at the perimeter of a close pair.
- const coreWeights=Array.from({length:2*corePad+1},(_,i)=>1-smooth(3,corePad+1,Math.abs(i-corePad)));
+ // Only shape the new copies. One RGB multiplier per pixel, relative to an
+ // isotropic circular (L2) local peak so round stars stay round at all angles.
+ const corePad=10;
+ const coreDx=[],coreDy=[],coreWt=[];
+ for(let dy=-corePad;dy<=corePad;dy++)for(let dx=-corePad;dx<=corePad;dx++){
+   const d=Math.hypot(dx,dy);
+   if(d<=corePad){
+     const wt=1-smooth(3.5,corePad+.5,d);
+     if(wt>0){coreDx.push(dx);coreDy.push(dy);coreWt.push(wt)}
+   }
+ }
+ const kLen=coreDx.length,kDx=Int8Array.from(coreDx),kDy=Int8Array.from(coreDy),kWt=Float32Array.from(coreWt);
  function boostPixels(rgb,keep,core,w){
    if(!(core>0))return protectRGB(rgb,keep);
-   const amount=clip(core),h=rgb.length/(3*w);
+   const baseAmt=clip(core),extra=clip(core-1),h=rgb.length/(3*w);
    if(!(w>0&&Number.isInteger(h)))throw Error('强化区域尺寸不符');
-   const row=new Float32Array(w*h),out=new Uint16Array(rgb.length);
-   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-     const p=y*w+x;
-     let m=0;
-     for(let i=3*(p-Math.min(x,corePad)),end=3*(p+Math.min(w-1-x,corePad));i<=end;i+=3)
-       m=Math.max(m,Math.max(rgb[i],rgb[i+1],rgb[i+2])*coreWeights[i/3-p+corePad]);
-     row[p]=m;
+   const n=w*h,hiBuf=new Uint16Array(n),out=new Uint16Array(rgb.length);
+   for(let p=0,j=0;p<n;p++,j+=3){
+     const a=rgb[j],b=rgb[j+1],c=rgb[j+2];
+     hiBuf[p]=a>b?(a>c?a:c):(b>c?b:c);
    }
-   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-     const p=y*w+x,j=3*p,hi=Math.max(rgb[j],rgb[j+1],rgb[j+2]);
-     if(!hi)continue;
-     let peak=0;
-     for(let i=p-w*Math.min(y,corePad),end=p+w*Math.min(h-1-y,corePad);i<=end;i+=w)peak=Math.max(peak,row[i]*coreWeights[(i-p)/w+corePad]);
-     const v=hi/65535,focus=smooth(.56,.98,hi/peak)*smooth(.1,.32,v);
-     const k=1+amount*(.75*(1-v)*focus-.96*(1-focus));
-     for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*k);
+   const lowK=1-.74*baseAmt;
+   const kOff=new Int32Array(kLen);
+   for(let m=0;m<kLen;m++)kOff[m]=kDy[m]*w+kDx[m];
+   for(let y=0;y<h;y++){
+     const innerY=y>=corePad&&y<h-corePad;
+     for(let x=0;x<w;x++){
+       const p=y*w+x,hi=hiBuf[p];
+       if(!hi)continue;
+       const j=3*p,v=hi/65535;
+       // Low-signal pixels (v <= 0.10) stay suppressed even at core > 100%, skipping 99%+ of star-layer pixels in O(1).
+       if(v<=.1){
+         for(let c=j;c<j+3;c++)out[c]=Math.round(rgb[c]*lowK);
+         continue;
+       }
+       let peak=hi;
+       if(innerY&&x>=corePad&&x<w-corePad){
+         for(let m=0;m<kLen;m++){
+           const val=hiBuf[p+kOff[m]]*kWt[m];
+           if(val>peak)peak=val;
+         }
+       }else{
+         for(let m=0;m<kLen;m++){
+           const nx=x+kDx[m],ny=y+kDy[m];
+           if(nx<0||nx>=w||ny<0||ny>=h)continue;
+           const val=hiBuf[ny*w+nx]*kWt[m];
+           if(val>peak)peak=val;
+         }
+       }
+       const focus=smooth(.54,.98,hi/peak)*smooth(.1,.32,v);
+       let k=1+baseAmt*(.95*(1-v)*focus-.74*(1-focus));
+       if(extra>0){
+         // Above 100%, smoothly lift core + inner colored shoulder asymptotically toward 1.0 while preserving exact RGB hue.
+         const v1=clip(v*k);
+         const zone=smooth(.32,.88,hi/peak)*smooth(.1,.28,v);
+         const v2=v1+(1-v1)*(1-Math.exp(-2.2*extra*zone));
+         k=v2/v;
+       }
+       for(let c=j;c<j+3;c++)out[c]=Math.min(65535,Math.round(rgb[c]*k));
+     }
    }
    return protectRGB(out,keep);
  }
@@ -453,12 +488,12 @@ const StarSoft = (()=>{
     if(p<minP||p<.65*(peak-floor))return;
     const half=floor+.5*p;
     let last=center,r=0;
-    for(let i=2;i<=28;i++){
+    for(let i=2;i<=38;i++){
      let m=med(x,y,i);
      if(m<=half){r=i-1+clip((last-half)/Math.max(.0001,last-m));break}
      last=m;
     }
-    if(r<1.65||r>26)return;
+    if(r<1.65||r>36)return;
     let inner=samples(x,y,.71*r),outer=samples(x,y,1.65*r);
     if(inner.length<17||outer.length<15||inner[Math.floor(inner.length*.2)]<floor+.32*p||outer[Math.floor(.56*outer.length)]>floor+.54*p)return;
     const bgInfo=(BY||hasField)?sampleBg(x,y,r,floor):{bg:0,ha:0};
@@ -703,13 +738,33 @@ const StarSoft = (()=>{
     return 1-(1-b)*(1-s);
   }
   // Overlap uses the strongest dab. No holes, no accumulation.
+  // Optional log-flux magnitude grading (grade in [0..1]) uses 95th-percentile anchor
+  // so one ultra-bright star/planet never crushes the rest of the bright stars.
   function prepareBoost(chosen,opt={}){
     if(opt.manual)return [];
     const radius=opt.feather||1.5,weight=clip(opt.strength===undefined?.70:opt.strength);
-    return chosen.slice(0,opt.limit||30).map(s=>({
-      x:Math.round(s.x),y:Math.round(s.y),r:s.r,R:Math.max(2,s.r*radius),
-      weight:weight*(s.sel===undefined?1:clip(s.sel))
-    }));
+    const grade=clip(opt.grade===undefined?0:opt.grade);
+    const list=chosen.slice(0,opt.limit||30);
+    if(!list.length)return [];
+    let hi=0,lo=0,span=1;
+    const logScore=s=>Math.log(Math.max(1e-3,s.scoreEff===undefined?(s.score||1):s.scoreEff));
+    if(grade>0){
+      const logs=list.map(logScore).sort((a,b)=>a-b);
+      const n=logs.length;
+      hi=n>=3?logs[Math.min(n-2,Math.floor((n-1)*.95))]:logs[n-1];
+      lo=Math.min(logs[0],Math.log(Math.max(.5,opt.threshold||1.5)));
+      span=Math.max(.35,hi-lo);
+    }
+    const floor=Math.max(.10,1-1.15*grade),gamma=1+1.1*grade;
+    return list.map(s=>{
+      const u=(grade>0&&list.length>1)?clip(1-(hi-logScore(s))/span):1;
+      const magScale=grade>0?(floor+(1-floor)*Math.pow(u,gamma)):1;
+      return {
+        x:Math.round(s.x),y:Math.round(s.y),r:s.r,R:Math.max(2,s.r*radius),
+        weight:weight*magScale*(s.sel===undefined?1:clip(s.sel)),
+        rank:u
+      };
+    });
   }
   function renderBoostMaskF(items,box){
     const out=new Float32Array(box.w*box.h);
@@ -738,7 +793,7 @@ const StarSoft = (()=>{
   // Simulate PS pass-through group: N star copies (blend mode) over composite, mixed by group mask * opacity.
   function compositeBoost(comp,star,maskF,mode='screen',layers=3,opacity=1){
     const out=new Uint16Array(comp.length);
-    const n=Math.max(1,Math.min(5,Math.round(layers)));
+    const n=Math.max(1,Math.min(10,Math.round(layers)));
     const lum=(r,g,b)=>.3*r+.59*g+.11*b;
     for(let p=0,j=0;p<maskF.length;p++,j+=3){
       const m=clip(maskF[p]*opacity);
@@ -1390,22 +1445,44 @@ async function locator(src,size){
    colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:true});
  check(im,'无法读取定位图');
  try{
-   check(im.width===w&&im.height===h,'定位图尺寸异常，请选择局部倍率。');
-   return {w,h,url:'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})};
+   check(im.width>0&&im.height>0&&Math.abs(im.width-w)<=2&&Math.abs(im.height-h)<=2,'定位图尺寸异常，请选择局部倍率。');
+   return {w:im.width,h:im.height,url:'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})};
  }finally{im.dispose()}
 }
 function localPeak(rgb,b,point=null){
+ const w=b.w,h=b.h;
+ const lumAt=(x,y)=>{const j=3*(y*w+x);return Math.max(rgb[j],rgb[j+1],rgb[j+2])};
  let best=0,pick=null;
- for(let y=0,j=0;y<b.h;y++)for(let x=0;x<b.w;x++,j+=3){
-   const v=Math.max(rgb[j],rgb[j+1],rgb[j+2]);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const v=lumAt(x,y);
    if(!v)continue;
-   const dx=b.x+x-(point?point.x:b.x+b.w/2),dy=b.y+y-(point?point.y:b.y+b.h/2);
+   const dx=b.x+x-(point?point.x:b.x+w/2),dy=b.y+y-(point?point.y:b.y+h/2);
    const d2=dx*dx+dy*dy;
-   if(point&&d2>144)continue;
-   const score=v/(1+d2/(point?100:b.w*b.h));
-   if(score>best){best=score;pick={x:b.x+x,y:b.y+y,peak:v}}
+   if(point&&d2>196)continue;
+   // 3x3 cross-energy prevents 1px hot pixels/noise from beating real bright stars.
+   let nb=0,cnt=0;
+   if(x>0){nb+=lumAt(x-1,y);cnt++}
+   if(x+1<w){nb+=lumAt(x+1,y);cnt++}
+   if(y>0){nb+=lumAt(x,y-1);cnt++}
+   if(y+1<h){nb+=lumAt(x,y+1);cnt++}
+   const e=v+.65*(cnt?nb/cnt:v);
+   const score=e/(1+d2/(point?120:w*h));
+   if(score>best){best=score;pick={x:b.x+x,y:b.y+y,lx:x,ly:y,peak:v}}
  }
- return pick;
+ if(!pick)return null;
+ // Estimate local half-max radius along 4 cardinal rays for adaptive trial-dab sizing.
+ const half=pick.peak*.5;
+ let rSum=0;
+ for(const [rx,ry] of [[1,0],[-1,0],[0,1],[0,-1]]){
+   let rr=1;
+   for(let step=1;step<=24;step++){
+     const nx=pick.lx+rx*step,ny=pick.ly+ry*step;
+     if(nx<0||nx>=w||ny<0||ny>=h||lumAt(nx,ny)<=half){rr=step;break}
+     rr=step+1;
+   }
+   rSum+=rr;
+ }
+ return {x:pick.x,y:pick.y,peak:pick.peak,r:Math.max(2,Math.min(24,rSum/4))};
 }
 async function addBoostGroup(src,ctx,chosen,opt){
  const {doc,w,h,profile,bitDepth}=src;
@@ -1416,7 +1493,7 @@ async function addBoostGroup(src,ctx,chosen,opt){
  try{
    const items=StarSoft.prepareBoost(chosen,opt);
    const anchor=src.topAnchor||src.layer;
-   const nLayers=Math.max(1,Math.min(5,Math.round(opt.layers||3)));
+   const nLayers=Math.max(1,Math.min(10,Math.round(opt.layers||3)));
    const bKey=BLENDS[opt.blendMode]?opt.blendMode:'screen';
    const opacity=Math.round(100*Math.max(.05,Math.min(1,opt.opacity===undefined?1:opt.opacity)));
    const stamp=await doc.createLayer(C.LayerKind.NORMAL,{name:'星点强化 · 叠层 1',blendMode:C.BlendMode.NORMAL,opacity:100});
@@ -1614,14 +1691,15 @@ async function unifiedDialog(src,data){
   </div>
   <div style="width:330px;">
    ${row('蒙版',btn('manual','纯黑 · 手动点亮')+btn('autoDab','自动圆斑',0))}
-   ${row('复制叠层数量',btn('L1','1',3)+btn('L2','2',3)+btn('L3','3 推荐',3)+btn('L4','4',3)+btn('L5','5',0))}
+   ${sl('blayers','复制叠层数量',1,10,3)}
    <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;margin-top:4px;margin-bottom:4px"><sp-body size="S">叠层混合模式</sp-body>${picker('b2','screen')}</div>
-   ${sl('core','星核强化',0,100,0)}
+   ${sl('core','星核强化',0,200,0)}
    ${sl('keep','高光保色',0,100,60)}
    ${sl('bop','强化组不透明度',10,100,100)}
    <div id="dabSettings">
-    ${sl('bsel','最多点亮',1,100,30)}
-    ${sl('bfea','圆斑半径',5,40,15)}
+    ${sl('bsel','最多点亮',1,150,30)}
+    ${sl('bgrade','星等分级',0,100,60)}
+    ${sl('bfea','圆斑半径',5,40,20)}
     ${sl('bgra','蒙版强度',1,100,70)}
    </div>
    <sp-body size="S" id="manualHint">点击星芯试涂，生成时蒙版仍为全黑。回到 PS 后，用白笔点亮、黑笔擦除。</sp-body>
@@ -1680,7 +1758,7 @@ async function unifiedDialog(src,data){
  let i=0,chosen=[],bi=0,bChosen=[],bItems=[],value=null,token=0,busy=false,applied=0,alive=true,cache=null,bcache=null,bgUrl=null;
  let softPreset=initSoftPreset,maskPreset='auto',maskAction=isAdj?'adjust':(isGroupMask?'groupMask':src.splitMode);
  let ready=false,prevChoiceKey='',prevBoostKey='',prevItemsKey='';
- let view1='mask',view2='fx',view3='on',boostLayers=3;
+ let view1='mask',view2='fx',view3='on';
  const adv={1:false,2:false,3:false};
  let arch={hiProtect:.74,tailTrim:0,densityGate:0};
  const side=320;
@@ -1712,21 +1790,63 @@ async function unifiedDialog(src,data){
    $('status').textContent='点击定位或切回局部倍率查看效果。';
  }
  async function sampleStars(){
+   if(data.loaded&&all.length){
+     const picked=StarSoft.choose(all.filter(s=>s.sel!==0),{threshold:1.5}).slice(0,12);
+     if(picked.length){
+       probeCache=picked.map(s=>({x:Math.round(s.x),y:Math.round(s.y),peak:Math.round(65535*s.p),r:s.r,key:'scan'}));
+       return probeCache;
+     }
+   }
    if(probeCache)return probeCache;
    const list=[];
    const probe=async()=>{
-     for(const [fx,fy] of probes){
+     // Fast whole-frame bright-star finder via one 512px downsampled star read (zero full scan, hits real main stars).
+     let targets=null;
+     try{
+       const sc=Math.min(1,512/Math.max(src.w,src.h));
+       const tw=Math.max(1,Math.round(src.w*sc)),th=Math.max(1,Math.round(src.h*sc));
+       const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:tw,height:th},colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:true};
+       if(!useMultiPass)q.layerID=src.layer.id;
+       const res=await imaging.getPixels(q),im=res&&res.imageData;
+       if(im){
+         try{
+           if(typeof im.getData==='function'&&im.width>4&&im.height>4){
+             const raw=await im.getData({chunky:true});
+             const iw=im.width,ih=im.height,nc=im.components||3;
+             const lum=new Uint8Array(iw*ih);
+             for(let p=0,j=0;p<iw*ih;p++,j+=nc)lum[p]=Math.max(raw[j],raw[j+1],raw[j+2]);
+             const cands=[];
+             for(let y=2;y<ih-2;y++)for(let x=2;x<iw-2;x++){
+               const p=y*iw+x,v=lum[p];
+               if(v<28)continue;
+               if(v<lum[p-1]||v<lum[p+1]||v<lum[p-iw]||v<lum[p+iw])continue;
+               let sum=0;
+               for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)sum+=lum[(y+dy)*iw+(x+dx)];
+               cands.push({x,y,score:sum*v});
+             }
+             cands.sort((a,b)=>b.score-a.score);
+             const minD=Math.max(16,Math.min(iw,ih)*.08),sel=[];
+             for(const c of cands){
+               if(sel.length>=6)break;
+               if(sel.every(o=>Math.hypot(o.x-c.x,o.y-c.y)>=minD))sel.push(c);
+             }
+             if(sel.length)targets=sel.map(c=>({x:Math.round((c.x+.5)*src.w/iw),y:Math.round((c.y+.5)*src.h/ih)}));
+           }
+         }finally{im.dispose()}
+       }
+     }catch(_){}
+     const pts=targets||probes.map(([fx,fy])=>({x:Math.round(fx*src.w),y:Math.round(fy*src.h)}));
+     for(const center of pts){
        if(!alive||!manual||step!==2)return;
-       const center={x:Math.round(fx*src.w),y:Math.round(fy*src.h)};
        const b=cropBox(center,2,240);
        if(list.some(p=>p.key===b.x+'/'+b.y))continue;
        const a=await pixels(src,b,useMultiPass);
-       const s=localPeak(a,b)||{...center,peak:0};
-       if(!list.some(p=>p.x===s.x&&p.y===s.y))list.push({...s,key:b.x+'/'+b.y});
+       const s=localPeak(a,b)||{...center,peak:0,r:6};
+       if(!list.some(p=>Math.hypot(p.x-s.x,p.y-s.y)<12))list.push({...s,key:b.x+'/'+b.y});
      }
    };
    if(useMultiPass)await withIsolatedStars(src,probe,{excludeBoost:true});else await probe();
-   if(list.length&&alive&&manual&&step===2)probeCache=list.sort((a,b)=>b.peak-a.peak);
+   if(list.length&&alive&&manual&&step===2)probeCache=list.sort((a,b)=>(b.peak*Math.pow(b.r||4,1.2))-(a.peak*Math.pow(a.r||4,1.2)));
    return list;
  }
  async function getPatch(box){
@@ -1763,7 +1883,7 @@ async function unifiedDialog(src,data){
      if(!canStars)t+='（第 2、3 步暂不可用：'+(isUnscreen?'请先完成第 1 步。':(src.hasDupHalo?'已有可见柔焦层，请先隐藏旧柔焦层。':(data.softErr||'未检测到亮星。')))+'）';
      return t;
    }
-   if(step===2)return manual?'白笔试涂仅供预览，生成全黑组蒙版。星核强化越高，外围叠加越少。':'按亮星得分选取主星，生成中心最亮、边缘渐隐的柔边圆斑。';
+   if(step===2)return manual?'白笔试涂仅供预览，生成全黑组蒙版。星核强化越高，越聚焦星芯并收紧外扩。':'按星等得分自动分级（主星强、中星轻），生成柔边 16 位蒙版，进 PS 可继续画笔精修。';
    return (src.boostGroup?'已汇聚「星点塑型组 + 星点强化组」':'已读取')+'全部可见星点（不含背景）→ 顶层新建独立柔焦层，保护亮星核心。';
  }
  function syncUI(){
@@ -1794,7 +1914,6 @@ async function unifiedDialog(src,data){
    for(const v of ['fx','mask','before'])$('v2_'+v).variant=view2===v?'accent':'secondary';
    for(const v of ['on','off','solo','mask'])$('v3_'+v).variant=view3===v?'accent':'secondary';
    $('only').disabled=(view3==='solo'||view3==='mask');
-   for(let k=1;k<=5;k++)$('L'+k).variant=boostLayers===k?'accent':'secondary';
    $('apply').textContent=step===1?(maskAction==='adjust'?'写入缩星保护蒙版':(maskAction==='groupMask'?'更新组内银河蒙版':'生成三层星点组')):(step===2?'生成星点强化组':'生成最终柔焦层');
    $('guide').textContent=guideText();
    $('replaceMask').style.display=['adjust','groupMask'].includes(maskAction)?'block':'none';
@@ -1850,8 +1969,8 @@ async function unifiedDialog(src,data){
  }
  function getBoostOpts(){
    const so=getSoftOpts();
-   return {manual,threshold:1.5,limit:Number($('bsel').value),feather:Number($('bfea').value)/10,strength:Number($('bgra').value)/100,
-     core:Number($('core').value)/100,keep:Number($('keep').value)/100,layers:boostLayers,blendMode:pickVal('b2','screen'),opacity:Number($('bop').value)/100,
+   return {manual,threshold:1.5,limit:Number($('bsel').value),grade:Number($('bgrade').value)/100,feather:Number($('bfea').value)/10,strength:Number($('bgra').value)/100,
+     core:Number($('core').value)/100,keep:Number($('keep').value)/100,layers:Math.max(1,Math.min(10,Math.round(Number($('blayers').value)))),blendMode:pickVal('b2','screen'),opacity:Number($('bop').value)/100,
      bgBoost:so.bgBoost,bgBlack:so.bgBlack,bgGamma:so.bgGamma,bgWhite:so.bgWhite,gradSub:so.gradSub,hiProtect:so.hiProtect,tailTrim:so.tailTrim,densityGate:so.densityGate};
  }
  function getMaskOpts(){
@@ -1888,12 +2007,13 @@ async function unifiedDialog(src,data){
      const box=cropBox(dab,2),patch=await getPatch(box);
      if(!alive||applied!==token)return;
      if(dab.snap)dab=localPeak(patch.star,patch.b,dab)||{...dab,snap:false};
-     const items=[{x:dab.x,y:dab.y,R:20,weight:1}];
+     const dabR=Math.round(Math.max(14,Math.min(48,(dab.r||6)*2.5)));
+     const items=[{x:dab.x,y:dab.y,R:dabR,weight:1}];
      const url=await encodeBoost(src,patch.comp,patch.star,box,items,bo,view2,patch.b);
      if(!alive||applied!==token)return;
      localView(2,url,box);
-     $('bnum').textContent=dab.key?'取样 '+(sampleIndex+1)+' / '+probeCache.length:'自选位置';
-     $('binfo1').textContent='试涂中心  X '+dab.x+'  Y '+dab.y+'  ·  柔边半径 20 px';
+     $('bnum').textContent=dab.key&&probeCache?'取样 '+(sampleIndex+1)+' / '+probeCache.length:'自选位置';
+     $('binfo1').textContent='试涂中心  X '+dab.x+'  Y '+dab.y+'  ·  柔边半径 '+dabR+' px';
      $('binfo2').textContent=dab.peak?'点击试涂  ·  拖动后松开平移  ·  在 PS 蒙版上绘制':'试涂位置未找到亮点，请点击星芯或切换取样。';
      $('status').textContent='模拟白笔效果，生成时不点亮任何星点。'+(src.boostGroup?'已有强化组会被隐藏。':'')+(selActive?'当前选区会限制实际画笔。':'');
      ready=true;return;
@@ -1904,7 +2024,7 @@ async function unifiedDialog(src,data){
      bChosen=StarSoft.choose(all.filter(s=>s.sel!==0),bo).slice(0,bo.limit);prevBoostKey=key;prevItemsKey='';bi=0;
      if(prev&&bChosen.length){const kk=bChosen.findIndex(s=>Math.hypot(s.x-prev.x,s.y-prev.y)<4);bi=kk>=0?kk:0;}
    }
-   const ik=key+'|'+[bo.feather,bo.strength].join('/');
+   const ik=key+'|'+[bo.grade,bo.feather,bo.strength].join('/');
    if(ik!==prevItemsKey){bItems=StarSoft.prepareBoost(bChosen,bo);prevItemsKey=ik;}
    $('n').textContent='入选 '+bChosen.length+' 颗亮星'+(src.boostGroup?' · 旧强化组将自动隐藏':'');
    if(!bChosen.length){
@@ -1918,8 +2038,17 @@ async function unifiedDialog(src,data){
    if(!alive||applied!==token)return;
    localView(2,url,box);
    $('bnum').textContent=(bi+1)+' / '+bChosen.length;
-   $('binfo1').textContent='入选星  X '+Math.round(s.x)+'  Y '+Math.round(s.y)+'  ·  星半径 '+s.r.toFixed(1)+' px';
-   $('binfo2').textContent='中心强度 '+Math.round(it.weight*100)+'% · 半径 '+it.R.toFixed(1)+' px';
+   const vc2={x:box.x+box.w/2,y:box.y+box.h/2};
+   const inBox2=bChosen.map((st,idx)=>({st,it:bItems[idx]})).filter(({st})=>st.x>=box.x&&st.x<box.x+box.w&&st.y>=box.y&&st.y<box.y+box.h);
+   const show2=(!ports[2].center||(s.x>=box.x&&s.x<box.x+box.w&&s.y>=box.y&&s.y<box.y+box.h))?{st:s,it}
+     :(inBox2.length?inBox2.sort((a,b)=>Math.hypot(a.st.x-vc2.x,a.st.y-vc2.y)-Math.hypot(b.st.x-vc2.x,b.st.y-vc2.y))[0]:null);
+   if(show2){
+     $('binfo1').textContent=(ports[2].center&&show2.st!==s?'视野内星  X ':'入选星  X ')+Math.round(show2.st.x)+'  Y '+Math.round(show2.st.y)+'  ·  星半径 '+show2.st.r.toFixed(1)+' px';
+     $('binfo2').textContent='中心强度 '+Math.round(show2.it.weight*100)+'% · 半径 '+show2.it.R.toFixed(1)+' px'+(ports[2].center?' · 视野内 '+inBox2.length+' 颗':'');
+   }else{
+     $('binfo1').textContent='自由浏览  ·  中心 X '+Math.round(vc2.x)+'  Y '+Math.round(vc2.y);
+     $('binfo2').textContent='当前视野内无入选圆斑（点「居中」回到入选星）';
+   }
    $('status').textContent=view2==='mask'?'圆斑重叠时取较高值。生成后可用黑白画笔修整。'
      :'将新建「星点强化组 · '+bo.layers+'层 · '+blendLabel(bo.blendMode)+'」（穿透 + '+src.bitDepth+' 位圆斑蒙版），保留下方星层。';
    ready=true;
@@ -1958,12 +2087,21 @@ async function unifiedDialog(src,data){
    if(!alive||applied!==token)return;
    localView(3,url,box);
    $('number').textContent=(i+1)+' / '+chosen.length;
-   $('pos').textContent='入选星  X '+Math.round(s.x)+'   Y '+Math.round(s.y)+'   半径 '+s.r.toFixed(1)+' px';
-   const bgPct=Math.round((s.bgEff===undefined?s.bg||0:s.bgEff)*100),lvlPct=Math.round((s.bgWeight||0)*100),sg=(s.screenGain||1).toFixed(2);
-   const selT=selActive?' · 选区 '+Math.round((s.sel||0)*100)+'%':'';
-   $('bginfo').textContent=opt.bgBoost>0?'背景 '+bgPct+'% · 权重 '+lvlPct+'% · 增益 ×'+sg+selT:'背景 '+bgPct+'% · 背景补偿已关闭';
+   const vc3={x:box.x+box.w/2,y:box.y+box.h/2};
+   const inBox3=chosen.filter(st=>st.x>=box.x&&st.x<box.x+box.w&&st.y>=box.y&&st.y<box.y+box.h);
+   const show3=(!ports[3].center||(s.x>=box.x&&s.x<box.x+box.w&&s.y>=box.y&&s.y<box.y+box.h))?s
+     :(inBox3.length?inBox3.sort((a,b)=>Math.hypot(a.x-vc3.x,a.y-vc3.y)-Math.hypot(b.x-vc3.x,b.y-vc3.y))[0]:null);
+   if(show3){
+     $('pos').textContent=(ports[3].center&&show3!==s?'视野内星  X ':'入选星  X ')+Math.round(show3.x)+'   Y '+Math.round(show3.y)+'   半径 '+show3.r.toFixed(1)+' px';
+     const bgPct=Math.round((show3.bgEff===undefined?show3.bg||0:show3.bgEff)*100),lvlPct=Math.round((show3.bgWeight||0)*100),sg=(show3.screenGain||1).toFixed(2);
+     const selT=selActive?' · 选区 '+Math.round((show3.sel||0)*100)+'%':'';
+     $('bginfo').textContent=opt.bgBoost>0?'背景 '+bgPct+'% · 权重 '+lvlPct+'% · 增益 ×'+sg+selT:'背景 '+bgPct+'% · 背景补偿已关闭';
+     if(opt.model==='psf'&&!mask)$('bginfo').textContent+=' · β '+(opt.adaptive?StarSoft.fitWing(show3).toFixed(2):'固定');
+   }else{
+     $('pos').textContent='自由浏览  ·  中心 X '+Math.round(vc3.x)+'   Y '+Math.round(vc3.y);
+     $('bginfo').textContent='当前视野内无入选星（点「居中」回到入选星）';
+   }
    $('status').textContent=mask?'背景色阶权重预览 · 亮区表示补偿生效，青圈标出入选亮星。':(solo?'仅预览光晕 · 亮度放大 4 倍，实际输出按滑块强度。':(only?'星层':'合成')+'局部 · '+(display?'柔焦后':'原图')+'　'+(opt.amount===0?'强度为零，请提高强度。':'新建独立「'+blendLabel(opt.blendMode)+'」柔焦层，不包含背景、不修改下方任何组。'));
-   if(opt.model==='psf'&&!mask)$('bginfo').textContent+=' · β '+(opt.adaptive?StarSoft.fitWing(s).toFixed(2):'固定');
    ready=opt.amount>0;
  }
  let activePreview,loadErr=null;
@@ -2010,7 +2148,9 @@ async function unifiedDialog(src,data){
    $('bggamlabel').textContent='色阶灰场　'+o.bgGamma.toFixed(2);
    $('bgwhtlabel').textContent='色阶白场　'+Math.round(o.bgWhite*100)+'%';
    $('gradlabel').textContent='背景趋势扣除　'+Math.round(o.gradSub*100)+'%';
+   $('blayerslabel').textContent='复制叠层数量　'+bo.layers+' 层';
    $('bsellabel').textContent='最多点亮　'+bo.limit+' 颗';
+   $('bgradelabel').textContent='星等分级　'+Math.round(bo.grade*100)+'%';
    $('bfealabel').textContent='圆斑半径　'+bo.feather.toFixed(1)+' × 星半径';
    $('bgralabel').textContent='蒙版强度　'+Math.round(bo.strength*100)+'%';
    $('boplabel').textContent='强化组不透明度　'+Math.round(bo.opacity*100)+'%';
@@ -2024,13 +2164,13 @@ async function unifiedDialog(src,data){
    refresh();
  }
  markSoftPreset('auto');
- const prefs=['core','keep','far','tint','amt','size','sel','bsel','bop','bfea','bgra','mprot'];
+ const prefs=['blayers','core','keep','far','tint','amt','size','sel','bsel','bgrade','bop','bfea','bgra','mprot'];
  try{
    const p=JSON.parse(localStorage.getItem('starsoft.060')||localStorage.getItem('starsoft.053')||localStorage.getItem('starsoft.052')||localStorage.getItem('starsoft.051')||'{}');
    if(p.model==='psf')softModel='psf';
    $('lockCore').checked=p.lockCore!==false;$('adaptive').checked=p.adaptive!==false;
    for(const k of prefs)if(Number.isFinite(p[k]))$(k).value=p[k];
-   if(p.layers>=1&&p.layers<=5)boostLayers=p.layers;
+   if(!Number.isFinite(p.blayers)&&p.layers>=1&&p.layers<=10)$('blayers').value=p.layers;
    for(const id of ['b2','b3'])if(BLEND_ORDER.includes(p[id]))setPick(id,p[id]);
  }catch(_){}
  const on=(id,ev,fn)=>{const el=$(id);if(el)el.addEventListener(ev,fn)};
@@ -2040,7 +2180,7 @@ async function unifiedDialog(src,data){
  for(const k of [1,2,3])on('st'+k,'click',()=>{if(k===1||canStars){step=k;loadErr=null;update()}});
  for(const k of [1,2,3])on('adv'+k+'btn','click',()=>{adv[k]=!adv[k];syncUI()});
  for(const mode of ['manual','autoDab'])on(mode,'click',()=>{manual=mode==='manual';resetPort(2);bi=0;update()});
- for(const id of ['core','keep','far','tint','amt','size','sel','bsel','bfea','bgra','bop']){on(id,'change',update);on(id,'input',update)}
+ for(const id of ['blayers','core','keep','far','tint','amt','size','sel','bsel','bgrade','bfea','bgra','bop']){on(id,'change',update);on(id,'input',update)}
  for(const id of ['only','b1','b2','b3'])on(id,'change',update);
  const onManualSoft=()=>{if(softPreset!=='custom')markSoftPreset('custom');update()};
  for(const id of ['bgboost','bgblk','bggam','bgwht','grad']){on(id,'change',onManualSoft);on(id,'input',onManualSoft)}
@@ -2059,11 +2199,11 @@ async function unifiedDialog(src,data){
  on('v1_bg','click',()=>{view1='bg';update()});
  for(const v of ['fx','mask','before'])on('v2_'+v,'click',()=>{ports[2].map=false;view2=v;update()});
  for(const v of ['on','off','solo','mask'])on('v3_'+v,'click',()=>{ports[3].map=false;view3=v;update()});
- for(let k=1;k<=5;k++)on('L'+k,'click',()=>{boostLayers=k;update()});
  function resetPort(k){
    ports[k].center=null;ports[k].map=false;
  }
  function setZoom(k,z){
+   if(k===2&&manual&&dab&&!ports[2].map)ports[2].center={x:dab.x,y:dab.y};
    ports[k].zoom=z;ports[k].map=false;update();
  }
  for(const k of [2,3]){
@@ -2119,7 +2259,7 @@ async function unifiedDialog(src,data){
  on('bprev','click',()=>browse(-1));on('bnext','click',()=>browse(1));
  on('reset','click',()=>{
    if(step===1){applyMaskPreset('auto');setPick('b1',defB1);view1='mask';if(isAdj)$('mprot').value=78;}
-   else if(step===2){resetPort(2);ports[2].zoom=1;manual=true;dab=null;sampleIndex=0;$('core').value=0;$('keep').value=60;$('bsel').value=30;$('bfea').value=15;$('bgra').value=70;$('bop').value=100;boostLayers=3;setPick('b2','screen');view2='fx';}
+   else if(step===2){resetPort(2);ports[2].zoom=1;manual=true;dab=null;sampleIndex=0;$('blayers').value=3;$('core').value=0;$('keep').value=60;$('bsel').value=30;$('bgrade').value=60;$('bfea').value=20;$('bgra').value=70;$('bop').value=100;setPick('b2','screen');view2='fx';}
    else{resetPort(3);ports[3].zoom=1;softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;$('followMask').checked=false;$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
    update();
  });
@@ -2128,7 +2268,7 @@ async function unifiedDialog(src,data){
    if(step===1)value={action:'mask',opt:getMaskOpts()};
    else if(step===2)value={action:'boost',chosen:manual?[]:bChosen,opt:getBoostOpts()};
    else value={action:'soft',chosen,opt:getSoftOpts()};
-   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:boostLayers,b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.060',JSON.stringify(p))}catch(_){}
+   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:Number($('blayers').value),b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.060',JSON.stringify(p))}catch(_){}
    d.close('apply');
  });
  on('cancel','click',()=>{alive=false;d.close('cancel')});

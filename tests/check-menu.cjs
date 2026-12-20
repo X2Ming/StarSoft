@@ -757,13 +757,15 @@ assert.equal(typeof starSoftCmd, 'function');
             }
           }
           for(const k of ['before','mask','fx']){nodes['v2_'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
+          nodes.bgrade.value=75;nodes.bgrade.input();await wait();
+          assert.match(nodes.bgradelabel.textContent,/75/);
           nodes.bgra.value=55;nodes.bgra.input();await wait();
           assert.match(nodes.bgralabel.textContent,/55/);
         }
         nodes.apply.click();
       }
     })};
-    const result=await realDialog(src,data);assert.equal(result.opt.manual,!auto);assert.equal(result.opt.core,.65);return result;
+    const result=await realDialog(src,data);assert.equal(result.opt.manual,!auto);assert.equal(result.opt.core,.65);if(auto)assert.equal(result.opt.grade,.75);return result;
   };
   vm.runInNewContext('unifiedDialog=manualTest;',api);
   await starSoftCmd();assert.deepEqual(alerts,[]);
@@ -771,7 +773,9 @@ assert.equal(typeof starSoftCmd, 'function');
   assert.equal(maskWrites.length,2);assert.ok(maskWrites.every(w=>w.imageData.buf.every(v=>v===0)));
   auto=true;maskWrites=[];doc.layers=[grp1,starlessLayer];doc.activeLayers=[grp1];
   await starSoftCmd();assert.deepEqual(alerts,[]);
-  assert.equal(maskWrites[0].imageData.buf[160*1024+240],Math.round(.55*65535));
+  const mDim=maskWrites[0].imageData.buf[160*1024+240],mBri=maskWrites[1].imageData.buf[160*176+0];
+  assert.equal(mBri,Math.round(.55*65535),'brightest star keeps full graded strength');
+  assert.ok(mDim<mBri&&mDim>Math.round(.15*.55*65535),`dimmer star should be smoothly magnitude-graded below brightest (${mDim} vs ${mBri})`);
   E.scan=scan;
   assert.equal(backup.visible,false);
   // Verify 0.5.3 fixes: fresh raw star layer defaults to Step 1; followMask works in Classic mode; selectBrush tolerates hardness fail; Step 1->3 reuses bgField!
