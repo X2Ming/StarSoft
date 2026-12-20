@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2026 X2Ming
 // X_ming StarSoft 0.7.0 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{

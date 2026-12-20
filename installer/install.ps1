@@ -134,6 +134,9 @@ if (-not $installed) {
       foreach ($f in @("manifest.json","index.html","main.js","engine.js")) {
         Copy-Item (Join-Path $pluginSrc $f) (Join-Path $target $f) -Force -ErrorAction Stop
       }
+      if (Test-Path (Join-Path $pluginSrc "LICENSE")) {
+        Copy-Item (Join-Path $pluginSrc "LICENSE") (Join-Path $target "LICENSE") -Force -ErrorAction SilentlyContinue
+      }
       Write-Host "[成功] 已复制到 Photoshop 插件目录：$target" -ForegroundColor Green
       $copyCount++
     } catch {

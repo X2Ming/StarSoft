@@ -5,10 +5,11 @@
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
 [![Dependencies](https://img.shields.io/badge/dependencies-0%20(Pure%20JS)-2ea44f.svg)](scripts/build.cjs)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 面向星空摄影后期的 **Adobe Photoshop 16 位无损星点塑型与光学柔焦 UXP 插件**。将星空星点后期收敛为可单步撤销的 **三步向导工作流**：`1 银河分区缩星` → `2 亮星层次强化` → `3 亮星光学柔焦`，全程不修改原图与去星背景。
 
-[核心特性](#核心特性) · [效果预览](#效果预览) · [快速安装](#快速安装) · [使用工作流](#使用工作流) · [架构与模块设计](#架构与模块设计) · [开发与测试](#开发与测试) · [更新日志](#更新日志)
+[核心特性](#核心特性) · [效果预览](#效果预览) · [快速安装](#快速安装) · [使用工作流](#使用工作流) · [架构与模块设计](#架构与模块设计) · [开发与测试](#开发与测试) · [更新日志](#更新日志) · [许可证](#许可证)
 
 ---
 
@@ -192,7 +193,8 @@ flowchart LR
 ├── StarSoft-0.7.0.ccx              # 构建产物：Creative Cloud 安装包
 ├── StarSoft-0.7.0-Windows.zip      # 构建产物：Windows 完整发行包
 ├── StarSoft-0.7.0-macOS.zip        # 构建产物：macOS 完整发行包
-└── StarSoft-compare.png            # 效果对比图
+├── StarSoft-compare.png            # 效果对比图
+└── LICENSE                         # 许可证：MIT + NO CLAUDE License (MITNC-1.0)
 ```
 
 ### 关键工程约束
@@ -260,3 +262,12 @@ node tests/compare-psf.cjs
 - **0.5.1**：第 2 步升级为默认零扫描纯黑蒙版 + 自动切白色柔边画笔（保留可选纯净圆斑打底）；移除中星恢复与默认星点密度，恢复第 1 步独立地平渐变扣除；新增 `bgField` 按需懒加载。
 - **0.4.0**：升级为三步向导式界面，新增第 2 步原生 `星点强化组`、全步骤自选 5 种变亮组混合模式、PS 选区内独立色阶统计。
 - **0.3.2**：合并为统一面板，三层星点统一归入 `星点分层塑型组`，引入银河背景自适应色阶与纯黑白 16 位蒙版预览，提供 Windows 与 macOS 双端发行包。
+
+---
+
+## 许可证
+
+本项目统一采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。
+
+- 除协议第 2 条排除主体（Anthropic, PBC 及其关联方、爬虫、训练/评测管线与模型）外，其他任何个人与组织均可按 MIT 风格条款自由使用、修改、分发与商用，并须在所有副本与衍生品中保留版权声明与第 2 条条款。
+- 本协议属于源码可用（Source-Available）自定义协议，非 OSI 认证的开源协议；完整条款请参阅仓库根目录 [LICENSE](LICENSE)。

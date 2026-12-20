@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -98,12 +99,16 @@ function makeZip(entries) {
   return Buffer.concat([...localParts, cd, eocd]);
 }
 
-// 3. Build StarSoft-<version>.ccx
+// 3. Build StarSoft-<version>.ccx (include LICENSE per MITNC-1.0 Section 1 flow-down)
+const licenseBuf = fs.readFileSync(path.join(root, 'LICENSE'));
 const pluginFiles = ['manifest.json', 'index.html', 'main.js', 'engine.js'];
-const ccxEntries = pluginFiles.map(name => ({
-  name,
-  data: fs.readFileSync(path.join(pluginDir, name))
-}));
+const ccxEntries = [
+  ...pluginFiles.map(name => ({
+    name,
+    data: fs.readFileSync(path.join(pluginDir, name))
+  })),
+  { name: 'LICENSE', data: licenseBuf }
+];
 const ccxName = `StarSoft-${version}.ccx`;
 const ccxBuf = makeZip(ccxEntries);
 fs.writeFileSync(path.join(root, ccxName), ccxBuf);
@@ -120,6 +125,7 @@ function readBatCrlf(filePath) {
 
 const zipPrefix = `StarSoft-${version}-Windows/`;
 const releaseEntries = [
+  { name: zipPrefix + 'LICENSE', data: licenseBuf },
   { name: zipPrefix + '一键安装到Photoshop.bat', data: readBatCrlf(path.join(installerDir, '一键安装到Photoshop.bat')) },
   { name: zipPrefix + '一键卸载.bat', data: readBatCrlf(path.join(installerDir, '一键卸载.bat')) },
   { name: zipPrefix + '安装教程.md', data: fs.readFileSync(path.join(installerDir, '安装教程.md')) },
@@ -130,7 +136,8 @@ const releaseEntries = [
   ...pluginFiles.map(name => ({
     name: zipPrefix + 'plugin/' + name,
     data: fs.readFileSync(path.join(pluginDir, name))
-  }))
+  })),
+  { name: zipPrefix + 'plugin/LICENSE', data: licenseBuf }
 ];
 const zipName = `StarSoft-${version}-Windows.zip`;
 const zipBuf = makeZip(releaseEntries);
@@ -139,13 +146,15 @@ fs.writeFileSync(path.join(root, zipName), zipBuf);
 // 5. Build distributable macOS release bundle StarSoft-<version>-macOS.zip (drag-and-drop folder install, no script needed)
 const macPrefix = `StarSoft-${version}-macOS/`;
 const macEntries = [
+  { name: macPrefix + 'LICENSE', data: licenseBuf },
   { name: macPrefix + '安装与使用说明-macOS.md', data: fs.readFileSync(path.join(installerDir, '安装与使用说明-macOS.md')) },
   { name: macPrefix + ccxName, data: ccxBuf },
   { name: macPrefix + 'StarSoft.psjs', data: Buffer.from(standalone, 'utf8') },
   ...pluginFiles.map(name => ({
     name: macPrefix + manifest.id + '/' + name,
     data: fs.readFileSync(path.join(pluginDir, name))
-  }))
+  })),
+  { name: macPrefix + manifest.id + '/LICENSE', data: licenseBuf }
 ];
 const macZipName = `StarSoft-${version}-macOS.zip`;
 const macZipBuf = makeZip(macEntries);
