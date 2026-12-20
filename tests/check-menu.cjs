@@ -354,6 +354,7 @@ const ctx = {
     }
   }
 };
+let targetSizeBadAlpha = false;
 const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   app: { documents: docs, activeDocument: doc, showAlert: async msg => alerts.push(msg) },
   constants: {
@@ -366,7 +367,7 @@ const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   core: { executeAsModal: async (fn, opt) => { assert.ok(opt.interactive); return fn(ctx); } },
   imaging: {
     getPixels: async q => {
-      if(q.targetSize)return {imageData:{...q.targetSize,dispose(){}}};
+      if(q.targetSize){if(q.applyAlpha!==true)targetSizeBadAlpha=true;assert.equal(q.applyAlpha,true,'PS 2026 targetSize getPixels requires applyAlpha:true');return {imageData:{...q.targetSize,dispose(){}}}}
       const { left, top, width, height } = q.sourceBounds;
       const bgOn = starlessLayer.visible && doc.layers.includes(starlessLayer);
       const starsOn = doc.layers.some(l => l.id !== starlessLayer.id && l.visible);
@@ -906,5 +907,6 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
+  assert.equal(targetSizeBadAlpha,false,'targetSize getPixels must pass applyAlpha:true in PS 2026');
   console.log('PASS 0.7.1 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

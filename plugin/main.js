@@ -1003,7 +1003,7 @@ async function unifiedDialog(src,data){
      try{
        const sc=Math.min(1,512/Math.max(src.w,src.h));
        const tw=Math.max(1,Math.round(src.w*sc)),th=Math.max(1,Math.round(src.h*sc));
-       const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:tw,height:th},colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:false};
+       const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:tw,height:th},colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:true};
        if(!useMultiPass)q.layerID=src.layer.id;
        const res=await imaging.getPixels(q),im=res&&res.imageData;
        if(im){

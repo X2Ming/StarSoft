@@ -75,7 +75,7 @@
   - **PSF 星晕** 根据当前星层估计已有星翼，使用双尺度 Moffat 轮廓和强度软压缩。星肩会参与融合，半高宽可能略有增加。
   - **跟随强化组蒙版**：经典柔焦与 PSF 星晕均支持按第 2 步手绘蒙版的星心灰度联动控制柔焦强度，星晕自然超出笔刷边缘。
 - **全步骤自选混合模式**：支持 5 种黑底全透明「变亮组」混合模式（`滤色` / `颜色减淡` / `线性减淡(添加)` / `变亮` / `浅色`），预览窗口按所选模式实时模拟，请以 PS 合成结果为准。
-- **零外部依赖 · 16 位分块确定性计算**：纯 JavaScript 实现，1024×1024 分块 + 112px 重叠带处理 45MP+ 16 位大图无缝拼接，支持 Photoshop 单步历史撤销（`Ctrl+Z` / `Cmd+Z`）。
+- **零外部依赖 · 16 位分块确定性计算**：纯 JavaScript 实现，1024×1024 分块 + 128px 重叠带处理 45MP+ 16 位大图无缝拼接，支持 Photoshop 单步历史撤销（`Ctrl+Z` / `Cmd+Z`）。
 
 ---
 
@@ -106,7 +106,7 @@
 1. 下载并完整解压 `StarSoft-0.7.1-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别各盘符 Photoshop 目录、清理旧版残留并安装启用）。
 3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.1`。
-4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 4 个文件到 `Plug-ins\com.xming.starsoft.local\`。
+4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 5 个文件（含 `LICENSE`）到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
 1. 下载并解压 `StarSoft-0.7.1-macOS.zip`。
@@ -180,33 +180,37 @@ flowchart LR
 ├── scripts/
 │   └── build.cjs                   # 零依赖构建器：生成 .psjs / .ccx / Win & macOS ZIP
 ├── installer/
-│   ├── install.ps1                 # Windows 自动探测 PS / UPIA 安装与回退脚本
-│   ├── uninstall.ps1               # Windows 卸载脚本
+│   ├── common.ps1                  # Windows 共享探测、UPIA 注册核对与本地安全备份函数
+│   ├── install.ps1                 # Windows 自动探测 PS / UPIA 升级与回退安装脚本
+│   ├── uninstall.ps1               # Windows 对称卸载脚本
 │   ├── 一键安装到Photoshop.bat      # Windows 一键安装入口
 │   ├── 一键卸载.bat                 # Windows 一键卸载入口
 │   ├── 安装教程.md                  # Windows 安装与快速使用指南
 │   └── 安装与使用说明-macOS.md      # macOS 拖入安装与使用说明
 ├── tests/
 │   ├── check-menu.cjs              # 包完整性、核心算法、模拟 UXP 宿主与交互弹窗测试
+│   ├── transition.cjs              # 中亮星过渡门槛、暖星收敛、双模型弱邻星保护与巨星去重测试
 │   ├── optics.cjs                  # 光学轮廓、渐变扣减、圆斑蒙版、星等分级、分块接缝与 200% 补偿测试
 │   ├── psf.cjs                     # PSF 护核、星翼拟合、邻星防黑洞、弥散结抑制与接缝测试
 │   ├── core.cjs                    # 圆形各向同性星核强化（0–200%）、保色、暗部保护与分块接缝测试
 │   ├── real.cjs                    # 合成星场 / 可选本地 16 位样片回归测试
 │   ├── compare-psf.cjs             # 可选本地 16 位样片 PSF vs 经典柔焦回归对比
-│   └── metrics.json                # 基线度量数据
-├── docs/                           # 新旧版三场景实拍对比图
+│   ├── validation-*.md             # 0.5.4 / 0.6.0 / 0.7.0 / 0.7.1 实机验证记录
+│   └── metrics.json                # 历史基线度量数据
+├── docs/                           # 0.6.0 / 0.7.0 / 0.7.1 实拍对比图
 ├── StarSoft.psjs                   # 构建产物：单文件可执行 UXP 脚本
 ├── StarSoft-0.7.1.ccx              # 构建产物：Creative Cloud 安装包
 ├── StarSoft-0.7.1-Windows.zip      # 构建产物：Windows 完整发行包
 ├── StarSoft-0.7.1-macOS.zip        # 构建产物：macOS 完整发行包
 ├── StarSoft-compare.png            # 效果对比图
+├── AGENTS.md                       # 仓库协议策略规则（MITNC-1.0）
 └── LICENSE                         # 许可证：MIT + NO CLAUDE License (MITNC-1.0)
 ```
 
 ### 关键工程约束
 
 1. **关注点严格分离**：`plugin/engine.js` 为纯确定性计算内核（可在 Node.js 离线单测与 UXP 浏览器环境直接复用），`plugin/main.js` 仅负责 Photoshop Imaging/Action API 编排与 Spectrum UXP 弹窗交互。
-2. **16 位无缝分块管线**：所有像素读/写统一采用 1024×1024 分块、112px 探测边界缓冲与 `fullRange: true` 16 位缓冲，并在分块接缝处通过自动化测试校验像素级一致。
+2. **8 / 16 位无缝分块管线**：所有像素读/写统一采用 1024×1024 分块、128px 探测边界缓冲与内部 16 位全量程计算（宿主边界按 8 / 16 位原生转换），并在分块接缝处通过自动化测试校验像素级一致。
 3. **原子历史与资源释放**：所有文档写入操作均包裹在 `hostControl.suspendHistory / resumeHistory` 中，失败自动回滚；所有 `ImageData` 均在 `try / finally` 中显式 `dispose()`；`withIsolatedStars` / `withHiddenStars` 使用嵌套 `finally` 保证混合模式与可见性零泄漏。
 4. **按需懒加载与缓存复用**：第 2 步纯黑模式只做局部取样；从第 1 步切换到第 3 步直接复用已生成的 `bgField`，避免重复执行全图背景 Pass 1 扫描；`followBoostMask` 完整兼容 Photoshop 稀疏裁剪 `sourceBounds` 与空蒙版分块。
 
@@ -235,7 +239,7 @@ node tests/compare-psf.cjs
 | 测试脚本 | 验证范围 | 外部依赖 |
 | :--- | :--- | :--- |
 | `tests/check-menu.cjs` | 产物同步、单步回滚、三步向导交互、稀疏蒙版读回、双模型跟随蒙版、背景场复用、接缝一致性 | 无 |
-| `tests/transition.cjs` | 中亮星过渡、黑蒙版排除、强星保护、接缝、经典柔焦高强度亮边 | 无 |
+| `tests/transition.cjs` | 中亮星过渡门槛、主星保护、连续性、接缝、经典柔焦高强度亮边、双模型弱邻星保护与巨星去重 | 无 |
 | `tests/core.cjs` | 星核强化零值兼容、RGB 比例、弱信号、星肩和分块一致性 | 无 |
 | `tests/optics.cjs` | 双尺度光晕剖面、地平渐变扣除、圆斑蒙版单调性、200% 背景补偿增益与保色单调性 | 无 |
 | `tests/psf.cjs` | PSF 星核紧凑保护、无黑沟单调性、无平顶白圈、Moffat 星翼拟合减量、弱邻星无黑洞、弥散结抑制、分块接缝 | 无 |
