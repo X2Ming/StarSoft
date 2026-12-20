@@ -38,4 +38,12 @@ const rgb=E.paint([{...star,r:7.3,select:1,screenGain:1.2}],box,{model:'moffat',
 const row=base.map((v,i)=>Math.min(255,v+[.24,.52,.24].reduce((u,w,c)=>u+w*rgb[(80*161+80+i)*3+c]/257,0)));
 const bump=Math.max(...row.map((v,i)=>v-Math.min(...row.slice(0,i+1))));
 assert.ok(bump<5,'warm shoulder rebound '+bump);
-console.log('PASS 0.7.0 transition gate, protected primary, continuity, seams, warm shoulder');
+// A low-weight star must not erase a nearby star's halo.
+for(const model of ['moffat','psf']){
+ const main={...star,select:1}, at=(80*161+96)*3;
+ const level=select=>E.paint(select?[main,{...star,x:96,r:4,select}]:[main],box,{model,amount:2.4,range:1.25}).rgb[at];
+ const ref=level(0);
+ assert.ok(ref>0 && level(.001)>.99*ref && level(.1)>.88*ref);
+}
+for(const x of [62,63.5,79.5])assert.equal(E.choose([{...strong,r:36,x},{...strong,r:36,x:x+65}],4).length,1);
+console.log('PASS 0.7.1 transition gate, protected primary, continuity, seams, warm shoulder');

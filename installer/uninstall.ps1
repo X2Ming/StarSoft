@@ -1,35 +1,12 @@
-﻿# StarSoft Windows 一键卸载脚本
-$ErrorActionPreference = "Continue"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$pkgRoot = Split-Path -Parent $scriptDir
-$manifest = Get-Content (Join-Path $pkgRoot "plugin\manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-$pluginId = $manifest.id
-$pluginName = $manifest.name
-
-Write-Host "正在卸载 $pluginName ($pluginId)..." -ForegroundColor Cyan
-
-# 1. UPIA 卸载
-$upia = "C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
-if (Test-Path $upia) {
-  & $upia /remove "$pluginName"
-}
-
-# 2. 清理本地 Plug-ins 目录副本
-$regBase = "HKLM:\SOFTWARE\Adobe\Photoshop"
-if (Test-Path $regBase) {
-  Get-ChildItem $regBase -ErrorAction SilentlyContinue | ForEach-Object {
-    $p = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ApplicationPath
-    if ($p) {
-      $t = Join-Path (Join-Path $p "Plug-ins") $pluginId
-      if (Test-Path $t) {
-        Remove-Item $t -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host "已清理目录：$t" -ForegroundColor Green
-      }
-    }
+﻿# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+. (Join-Path $PSScriptRoot 'common.ps1')
+if ($upia) {
+  for ($i=0; $i -lt 5 -and (Test-StarSoftRegistration); $i++) {
+    & $upia /remove $pluginName
+    if ($LASTEXITCODE -ne 0) { throw 'Adobe 卸载失败，请在 Creative Cloud 中检查。' }
   }
-}
-
-Write-Host "卸载完成。如 Photoshop 正在运行，请重启生效。" -ForegroundColor Green
-exit 0
+  if (Test-StarSoftRegistration) { throw '仍有已注册的 StarSoft 版本。' }
+} else { Write-Warning '未找到 Adobe 安装器，仅检查本地副本。' }
+foreach ($dir in $psDirs) { $null = Save-StarSoftLocal $dir }
+if (!$psDirs.Count) { Write-Warning '未检测到 Photoshop，请手动核对本地插件目录。' }
+Write-Host '已处理可检测的安装位置，请保存作品并重启 Photoshop。'

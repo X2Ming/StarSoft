@@ -409,6 +409,27 @@ const starSoftCmd = hooks.commands.starSoft;
 assert.equal(typeof starSoftCmd, 'function');
 
 (async () => {
+  // Host boundary: native depth, cropped RGBA and pyramid coordinates.
+  const savedGet=ps.imaging.getPixels;
+  const readPixels=vm.runInNewContext('pixels',api);
+  const point=vm.runInNewContext('samplePoint',api);
+  const thumb={imageData:{width:50,height:25},sourceBounds:{left:40,top:20,right:140,bottom:70},level:2};
+  assert.deepEqual({...point({w:1024,h:512},thumb,{x:1,y:2})},{x:172,y:100});
+  try{
+    ps.imaging.getPixels=async q=>{
+      assert.equal(q.componentSize,8);
+      return {sourceBounds:{left:1,top:0},imageData:{width:1,height:1,componentSize:8,components:4,
+        getData:async opt=>{assert.ok(!opt.fullRange);return Uint8Array.of(255,0,0,128)},dispose(){}}};
+    };
+    const result=await readPixels({doc:{id:9},bitDepth:8},{x:0,y:0,w:2,h:1},true);
+    assert.deepEqual([...result],[0,0,0,32896,0,0]);
+  }finally{ps.imaging.getPixels=savedGet}
+  const isolate=vm.runInNewContext('withIsolatedStars',api);
+  const group={id:20,visible:true,layers:[],blendMode:'normal'},stamp={id:21,visible:true};
+  const srcIso={doc:{layers:[stamp,group]},starGroup:group};
+  await isolate(srcIso,async()=>assert.equal(stamp.visible,false),{excludeBoost:true});
+  assert.equal(stamp.visible,true);
+  assert.ok(!main.includes('extraKeep:stamp.id'));
   // Step 3 follows centers only, keeping unclipped wings across brush boundaries.
   const follow=vm.runInNewContext('followBoostMask',api);
   const sampleSrc={w:513,h:4,doc:{id:88},boostGroup:{id:31}};
@@ -885,5 +906,5 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
-  console.log('PASS 0.7.0 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
+  console.log('PASS 0.7.1 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

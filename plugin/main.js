@@ -3,7 +3,7 @@
 const StarSoft = require("./engine.js");
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.7.0';
+const VERSION='0.7.1';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
@@ -151,15 +151,25 @@ function detectBase(){
 function hasSelection(doc){
  try{return Boolean(doc.selection&&doc.selection.bounds);}catch(_){return false}
 }
+// Keep the computation in full-range Uint16, convert only at the host boundary.
+function rgbImage(src,box,channels,buf){
+ const depth=src.bitDepth===8?8:16;
+ const opt={width:box.w,height:box.h,components:channels,componentSize:depth,chunky:true,colorSpace:'RGB',colorProfile:src.profile};
+ if(depth===16)opt.fullRange=true;
+ else buf=Uint8Array.from(buf,v=>Math.round(v/257));
+ return imaging.createImageDataFromBuffer(buf,opt);
+}
 async function pixels(src,b,view=false,layerID=null){
- const q={documentID:src.doc.id,sourceBounds:{left:b.x,top:b.y,width:b.w,height:b.h},componentSize:16,colorSpace:"RGB",colorProfile:src.profile,applyAlpha:false};
+ const q={documentID:src.doc.id,sourceBounds:{left:b.x,top:b.y,width:b.w,height:b.h},componentSize:src.bitDepth===8?8:16,colorSpace:"RGB",colorProfile:src.profile,applyAlpha:false};
  if(!view)q.layerID=layerID===null?src.layer.id:layerID;
  const res=await imaging.getPixels(q),im=res.imageData;
  const result=new Uint16Array(b.w*b.h*3);
  if(!im)return result;
  try{
    if(!im.width||!im.height)return result;
-   const a=await im.getData({chunky:true,fullRange:true});
+   const eight=(im.componentSize||src.bitDepth)===8;
+   const raw=await im.getData(eight?{chunky:true}:{chunky:true,fullRange:true});
+   const a=eight?Uint16Array.from(raw,v=>v*257):raw;
    const n=im.components,ox=res.sourceBounds.left-b.x,oy=res.sourceBounds.top-b.y;
    check(n===3||n===4,"不支持此像素格式。");
    check(ox>=0&&oy>=0&&ox+im.width<=b.w&&oy+im.height<=b.h,"PS 返回了异常像素范围。");
@@ -207,7 +217,7 @@ async function withIsolatedStars(src,fn,opts={}){
  function addSubtree(l){keep.add(l.id);if(l.layers)for(const k of Array.from(l.layers))addSubtree(k);}
  if(src.starGroup)addSubtree(src.starGroup);
  if(src.boostGroup&&!opts.excludeBoost)addSubtree(src.boostGroup);
- if(opts.extraKeep)keep.add(opts.extraKeep);
+
  let p=target.parent;
  while(p&&p.id!==undefined){keep.add(p.id);p=p.parent;}
  const savedVis=[];
@@ -360,7 +370,7 @@ async function addLayer(src,ctx,stars,opt){
      if(!(rgb[v]||rgb[v+1]||rgb[v+2]))continue;
      rgba[u]=rgb[v];rgba[u+1]=rgb[v+1];rgba[u+2]=rgb[v+2];rgba[u+3]=65535;
    }
-   const im=await imaging.createImageDataFromBuffer(rgba,{width:box.w,height:box.h,components:4,componentSize:16,chunky:true,colorSpace:'RGB',colorProfile:profile,fullRange:true});
+   const im=await rgbImage(src,box,4,rgba);
    try{await imaging.putPixels({documentID:doc.id,layerID:output.id,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false});count++}
    finally{im.dispose()}
   }
@@ -396,10 +406,11 @@ async function blankMask(doc,layer,w,h){
        sourceBounds:{left:box.x,top:box.y,width:box.w,height:box.h}});
      if(!im)return false;
      try{
-       if(im.width!==box.w||im.height!==box.h||im.components!==1||!b||b.left!==box.x||b.top!==box.y)return false;
-       const buf=await im.getData({fullRange:true});
+       // A cropped read cannot prove omitted pixels are white. Reject partial coverage.
+       if(!b||im.components!==1||b.left>box.x||b.top>box.y||b.left+im.width<box.x+box.w||b.top+im.height<box.y+box.h||!Number.isFinite(b.left+b.top))return false;
+       const buf=await im.getData(im.componentSize===16?{fullRange:true}:{});
        const max=im.componentSize===16?65535:im.componentSize===8?255:0;
-       if(!max||buf.length!==box.w*box.h||buf.some(v=>v!==max))return false;
+       if(!max||buf.length!==im.width*im.height||buf.some(v=>v!==max))return false;
      }finally{im.dispose()}
    }
    return true;
@@ -442,7 +453,7 @@ async function applyMaskOrSplit(src,ctx,bgField,opt){
        const starryRgb=await pixels(src,box,false,src.starry.id);
        const starlessRgb=await pixels(src,box,false,src.starless.id);
        const unscreenRgb=StarSoft.unscreenTile(starryRgb,starlessRgb);
-       const im=await imaging.createImageDataFromBuffer(unscreenRgb,{width:box.w,height:box.h,components:3,componentSize:16,chunky:true,colorSpace:'RGB',colorProfile:profile,fullRange:true});
+       const im=await rgbImage(src,box,3,unscreenRgb);
        try{await imaging.putPixels({documentID:doc.id,layerID:baseStar.id,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false})}
        finally{im.dispose()}
      }
@@ -625,6 +636,15 @@ async function locator(src,size){
    return {w:im.width,h:im.height,url:'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})};
  }finally{im.dispose()}
 }
+function samplePoint(src,res,c){
+ const im=res.imageData,b=res.sourceBounds||{},scale=Math.pow(2,res.level||0);
+ const axis=(p,n,start,end,len,total)=>{
+   const extent=len||((end||0)-start)||total/scale;
+   return Math.min(total-1,Math.max(0,Math.round(scale*(start+(p+.5)*extent/n)-.5)));
+ };
+ return {x:axis(c.x,im.width,b.left||0,b.right,b.width,src.w),
+         y:axis(c.y,im.height,b.top||0,b.bottom,b.height,src.h)};
+}
 function localPeak(rgb,b,point=null){
  const w=b.w,h=b.h;
  const lumAt=(x,y)=>{const j=3*(y*w+x);return Math.max(rgb[j],rgb[j+1],rgb[j+2])};
@@ -690,13 +710,13 @@ async function addBoostGroup(src,ctx,chosen,opt){
        check(total<15000||bright/total<.58,'亮底面积过大，请选中独立星点层或星组。');
        const rgb=boostCopy(raw,b,box,opt);
        const any=rgb.some(v=>v!==0);
-       const im=await imaging.createImageDataFromBuffer(rgb,{width:box.w,height:box.h,components:3,componentSize:16,chunky:true,colorSpace:'RGB',colorProfile:profile,fullRange:true});
+       const im=await rgbImage(src,box,3,rgb);
        try{await imaging.putPixels({documentID:doc.id,layerID:stamp.id,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false});if(any)wrote++}
        finally{im.dispose()}
      }
      check(bright/total<.58,'亮底面积过大，请选中独立星点层或星组。');
    };
-   if(iso)await withIsolatedStars(src,copyStars,{excludeBoost:true,extraKeep:stamp.id});else await copyStars();
+   if(iso)await withIsolatedStars(src,copyStars,{excludeBoost:true});else await copyStars();
    check(wrote>0,"未读取到缩星后的星点像素，请确认星点组 / 星点层可见。");
    const copyBlend=blendConst(bKey);
    stamp.blendMode=copyBlend;
@@ -938,7 +958,7 @@ async function unifiedDialog(src,data){
  let ready=false,prevChoiceKey='',prevBoostKey='',prevItemsKey='';
  let view1='mask',view2='fx',view3='on';
  const adv={1:false,2:false,3:false};
- let arch={hiProtect:.74,tailTrim:0,densityGate:0};
+ let presetExact={},arch={hiProtect:.74,tailTrim:0,densityGate:0};
  const side=320;
  const ports={2:{zoom:1},3:{zoom:1}};
  const probes=[[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]];
@@ -983,7 +1003,7 @@ async function unifiedDialog(src,data){
      try{
        const sc=Math.min(1,512/Math.max(src.w,src.h));
        const tw=Math.max(1,Math.round(src.w*sc)),th=Math.max(1,Math.round(src.h*sc));
-       const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:tw,height:th},colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:true};
+       const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:tw,height:th},colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:false};
        if(!useMultiPass)q.layerID=src.layer.id;
        const res=await imaging.getPixels(q),im=res&&res.imageData;
        if(im){
@@ -992,7 +1012,7 @@ async function unifiedDialog(src,data){
              const raw=await im.getData({chunky:true});
              const iw=im.width,ih=im.height,nc=im.components||3;
              const lum=new Uint8Array(iw*ih);
-             for(let p=0,j=0;p<iw*ih;p++,j+=nc)lum[p]=Math.max(raw[j],raw[j+1],raw[j+2]);
+             for(let p=0,j=0;p<iw*ih;p++,j+=nc)lum[p]=Math.round(Math.max(raw[j],raw[j+1],raw[j+2])*(nc===4?raw[j+3]/255:1));
              const cands=[];
              for(let y=2;y<ih-2;y++)for(let x=2;x<iw-2;x++){
                const p=y*iw+x,v=lum[p];
@@ -1008,7 +1028,7 @@ async function unifiedDialog(src,data){
                if(sel.length>=6)break;
                if(sel.every(o=>Math.hypot(o.x-c.x,o.y-c.y)>=minD))sel.push(c);
              }
-             if(sel.length)targets=sel.map(c=>({x:Math.round((c.x+.5)*src.w/iw),y:Math.round((c.y+.5)*src.h/ih)}));
+             if(sel.length)targets=sel.map(c=>samplePoint(src,res,c));
            }
          }finally{im.dispose()}
        }
@@ -1116,6 +1136,7 @@ async function unifiedDialog(src,data){
  }
  function applySoftPreset(name){
    const p=StarSoft.resolvePreset(name,all);
+   presetExact={bgboost:p.bgBoost,bgblk:p.bgBlack,bggam:p.bgGamma,bgwht:p.bgWhite,grad:p.gradSub};
    arch={hiProtect:p.hiProtect,tailTrim:p.tailTrim,densityGate:p.densityGate};
    $('bgboost').value=Math.round(p.bgBoost*100);
    $('bgblk').value=Math.round(p.bgBlack*100);
@@ -1135,15 +1156,16 @@ async function unifiedDialog(src,data){
    for(const k of ['auto','summer','winter'])$('mp_'+k).variant=(maskPreset===k?'accent':'secondary');
  }
  function getSoftOpts(){
-   const bgBlack=Number($('bgblk').value)/100;
-   const bgWhite=Math.max(bgBlack+.05,Number($('bgwht').value)/100);
+   const param=id=>presetExact[id]===undefined?Number($(id).value)/100:presetExact[id];
+   const bgBlack=param('bgblk');
+   const bgWhite=Math.max(bgBlack+.05,param('bgwht'));
    return {
      range:Number($('size').value)/100,amount:Number($('amt').value)/100,threshold:Number($('sel').value)/10,
-     far:Number($('far').value)/100,tint:Number($('tint').value)/100,model:softModel,bgBoost:Number($('bgboost').value)/100,bgBlack,bgGamma:Number($('bggam').value)/100,
+     far:Number($('far').value)/100,tint:Number($('tint').value)/100,model:softModel,bgBoost:param('bgboost'),bgBlack,bgGamma:param('bggam'),
      lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),
      followMask:Boolean(src.boostGroup&&$('followMask').checked),
      transition:Number($('transition').value)/100,
-     bgWhite,gradSub:Number($('grad').value)/100,hiProtect:arch.hiProtect,tailTrim:arch.tailTrim,densityGate:arch.densityGate,
+     bgWhite,gradSub:param('grad'),hiProtect:arch.hiProtect,tailTrim:arch.tailTrim,densityGate:arch.densityGate,
      blendMode:pickVal('b3','screen')
    };
  }
@@ -1198,7 +1220,7 @@ async function unifiedDialog(src,data){
      $('status').textContent='模拟白笔效果，生成时不点亮任何星点。'+(src.boostGroup?'已有强化组会被隐藏。':'')+(selActive?'当前选区会限制实际画笔。':'');
      ready=true;return;
    }
-   const key=[bo.limit,bo.bgBoost,bo.bgBlack,bo.bgGamma,bo.bgWhite,bo.gradSub].join('/');
+   const key=[bo.limit,bo.bgBoost,bo.bgBlack,bo.bgGamma,bo.bgWhite,bo.gradSub,bo.hiProtect,bo.tailTrim,bo.densityGate].join('/');
    if(key!==prevBoostKey){
      const prev=bChosen[bi];
      bChosen=StarSoft.choose(all.filter(s=>s.sel!==0),bo).slice(0,bo.limit);prevBoostKey=key;prevItemsKey='';bi=0;
@@ -1235,7 +1257,7 @@ async function unifiedDialog(src,data){
  }
  async function refreshSoft(){
    const opt=getSoftOpts(),only=$('only').checked,display=(view3==='on'),solo=(view3==='solo'),mask=(view3==='mask');
-   const choiceKey=[opt.followMask,opt.transition,opt.threshold,opt.bgBoost,opt.bgBlack,opt.bgGamma,opt.bgWhite,opt.gradSub,opt.hiProtect,opt.tailTrim].join('/');
+   const choiceKey=[opt.followMask,opt.transition,opt.threshold,opt.bgBoost,opt.bgBlack,opt.bgGamma,opt.bgWhite,opt.gradSub,opt.hiProtect,opt.tailTrim,opt.densityGate].join('/');
    if(choiceKey!==prevChoiceKey){
      const prevStar=chosen[i];
      const candidates=StarSoft.choose(all,opt);
@@ -1363,7 +1385,7 @@ async function unifiedDialog(src,data){
  for(const mode of ['manual','autoDab'])on(mode,'click',()=>{manual=mode==='manual';resetPort(2);bi=0;update()});
  for(const id of ['blayers','core','keep','far','tint','amt','size','sel','transition','bsel','bgrade','bfea','bgra','bop']){on(id,'change',update);on(id,'input',update)}
  for(const id of ['only','b1','b2','b3'])on(id,'change',update);
- const onManualSoft=()=>{if(softPreset!=='custom')markSoftPreset('custom');update()};
+ const onManualSoft=e=>{if(e&&e.target)delete presetExact[e.target.id];else presetExact={};if(softPreset!=='custom')markSoftPreset('custom');update()};
  for(const id of ['bgboost','bgblk','bggam','bgwht','grad']){on(id,'change',onManualSoft);on(id,'input',onManualSoft)}
  for(const k of ['auto','summer','winter','off']){
    on('p_'+k,'click',()=>{applySoftPreset(k);update()});
@@ -1371,7 +1393,7 @@ async function unifiedDialog(src,data){
  const onManualMask=()=>{if(maskPreset!=='custom'){maskPreset='custom';for(const k of ['auto','summer','winter'])$('mp_'+k).variant='secondary';}update()};
  for(const id of ['mprot','mblk','mgam','mwht','mgrad','msmo']){on(id,'change',onManualMask);on(id,'input',onManualMask)}
  // Match the optical compensation preset when selecting a sky season.
- for(const k of ['auto','summer','winter'])on('mp_'+k,'click',()=>{applyMaskPreset(k);if(canStars)applySoftPreset(k);update()});
+ for(const k of ['auto','summer','winter'])on('mp_'+k,'click',()=>{applyMaskPreset(k);if(canStars&&data.loaded)applySoftPreset(k);update()});
  if(isAdj&&!src.starGroup){
    on('m_adj','click',()=>{maskAction='adjust';update()});
    on('m_split','click',()=>{maskAction='single';update()});

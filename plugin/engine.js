@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Copyright (c) 2026 X2Ming
-// X_ming StarSoft 0.7.0 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.7.1 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
  function smooth(a,b,x){x=clip((x-a)/(b-a));return x*x*(3-2*x)}
  const angles=Array.from({length:24},(_,i)=>[Math.cos((i+.33)*Math.PI/12),Math.sin((i+.33)*Math.PI/12)]);
- const pad=112;
+ const pad=128;
 
  // Preset baselines: 'auto' derives black/white dynamically from the photo's own sky distribution.
  const PRESETS={
@@ -577,7 +577,7 @@ const StarSoft = (()=>{
    scored.sort((a,b)=>b.scoreEff-a.scoreEff||b.pEff-a.pEff||a.y-b.y||a.x-b.x);
    const out=[],grid=new Map();
    for(let s of scored){
-     let i=Math.floor(s.x/64),j=Math.floor(s.y/64),min=1e6;
+     let i=Math.floor(s.x/80),j=Math.floor(s.y/80),min=1e6;
      for(let v=j-1;v<=j+1;v++)for(let u=i-1;u<=i+1;u++){
        for(let k of grid.get(u+','+v)||[]){
         let ratio=Math.hypot(s.x-k.x,s.y-k.y)/(s.r+k.r);
@@ -738,7 +738,7 @@ const StarSoft = (()=>{
      if(u+r<0||v+r<0||u-r>=w||v-r>=h)continue;
      for(let j=Math.max(0,Math.ceil(v-r));j<=Math.min(h-1,v+r);j++)for(let i=Math.max(0,Math.ceil(u-r));i<=Math.min(w-1,u+r);i++){
        const z=smooth(.45,coreEnd,Math.hypot(i-u,j-v)/s.r);
-       if(z<1)for(let c=0,b=(j*w+i)*3;c<3;c++)acc[b+c]*=z;
+       if(z<1)for(let c=0,b=(j*w+i)*3;c<3;c++)acc[b+c]*=1-clip(s.select===undefined?1:s.select)*(1-z);
      }
    }
    const rgb=new Uint16Array(3*w*h);

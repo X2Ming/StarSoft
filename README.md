@@ -1,6 +1,6 @@
 # StarSoft
 
-[![Version](https://img.shields.io/badge/version-0.7.0-1473e6.svg)](plugin/manifest.json)
+[![Version](https://img.shields.io/badge/version-0.7.1-1473e6.svg)](plugin/manifest.json)
 [![Photoshop](https://img.shields.io/badge/Photoshop-25.0%2B%20(2024--2026)-31A8FF.svg)](plugin/manifest.json)
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
@@ -14,6 +14,12 @@
 ---
 
 ## 效果预览
+
+### 0.7.1 实测 · 星核强化分块接缝
+
+将同一块实拍星层分别放在块内和跨块位置。黄色标记指向分块边界。新版两份强化结果在该样本上逐像素一致。[查看验证条件与限制](tests/validation-0.7.1.md)
+
+![星核强化跨块前后对比](docs/StarSoft-0.7.1-seam.png)
 
 ### 0.7.0 实测 · 中亮星过渡
 
@@ -91,19 +97,19 @@
 
 | 文件 | 适用平台 / 场景 | 说明 |
 | :--- | :--- | :--- |
-| `StarSoft-0.7.0-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
-| `StarSoft-0.7.0-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
-| `StarSoft-0.7.0.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
+| `StarSoft-0.7.1-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
+| `StarSoft-0.7.1-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
+| `StarSoft-0.7.1.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
 | `StarSoft.psjs` | Win / macOS（免安装） | 单文件 UXP 脚本，通过 PS **文件 → 脚本 → 浏览** 直接运行 |
 
 ### Windows
-1. 下载并完整解压 `StarSoft-0.7.0-Windows.zip`。
+1. 下载并完整解压 `StarSoft-0.7.1-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别各盘符 Photoshop 目录、清理旧版残留并安装启用）。
-3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.0`。
+3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.1`。
 4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 4 个文件到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
-1. 下载并解压 `StarSoft-0.7.0-macOS.zip`。
+1. 下载并解压 `StarSoft-0.7.1-macOS.zip`。
 2. 将包内的 **`com.xming.starsoft.local`** 文件夹直接复制到：
    ```text
    /Applications/Adobe Photoshop 2026/Plug-ins/
@@ -116,7 +122,7 @@
 
 ### 亮星试涂与局部预览
 
-第 2 步默认用局部取样试涂，不需要全图扫星。先在「全图定位」点选主星，再切到 200% 或 400% 检查星芯与星肩。拖动预览后松开平移，按住对比查看处理前的同一位置。手动模式点击局部图会模拟一次半径 20 像素的柔边白笔，点击新位置会替换上一次试涂。生成时组蒙版仍为全黑，回到 Photoshop 再用白笔点亮、黑笔擦除。自动圆斑模式沿用原有筛选与灰度规则。
+第 2 步默认用局部取样试涂，不需要全图扫星。先在「全图定位」点选主星，再切到 200% 或 400% 检查星芯与星肩。拖动预览后松开平移，按住对比查看处理前的同一位置。手动模式点击局部图会模拟一次半径随星点大小调整的柔边白笔，点击新位置会替换上一次试涂。生成时组蒙版仍为全黑，回到 Photoshop 再用白笔点亮、黑笔擦除。自动圆斑模式可按星点得分分配蒙版灰度。
 
 「星核强化」默认 0%，此时沿用旧版叠层。初次建议用 1 层滤色、高光保色 60%、星核强化 40% 试调。星核强化会提高有余量的局部亮峰，减少外围叠加。星芯已白时，优先减少叠层或降低组不透明度。要复制原星点像素，请把星核强化和高光保色都归零。
 
@@ -127,7 +133,7 @@
 
 ```mermaid
 flowchart LR
-    Open["打开 StarSoft 0.7.0"] --> Detect{"识别当前图层"}
+    Open["打开 StarSoft 0.7.1"] --> Detect{"识别当前图层"}
     Detect -->|"原始星点 / 缩星曲线 / 双层反滤色"| S1["① 银河分区缩星"]
     Detect -->|"星点分层塑型组 / 带剪贴曲线星层"| S2["② 亮星层次强化"]
     Detect -->|"可见星点强化组"| S3["③ 亮星光学柔焦"]
@@ -190,9 +196,9 @@ flowchart LR
 │   └── metrics.json                # 基线度量数据
 ├── docs/                           # 新旧版三场景实拍对比图
 ├── StarSoft.psjs                   # 构建产物：单文件可执行 UXP 脚本
-├── StarSoft-0.7.0.ccx              # 构建产物：Creative Cloud 安装包
-├── StarSoft-0.7.0-Windows.zip      # 构建产物：Windows 完整发行包
-├── StarSoft-0.7.0-macOS.zip        # 构建产物：macOS 完整发行包
+├── StarSoft-0.7.1.ccx              # 构建产物：Creative Cloud 安装包
+├── StarSoft-0.7.1-Windows.zip      # 构建产物：Windows 完整发行包
+├── StarSoft-0.7.1-macOS.zip        # 构建产物：macOS 完整发行包
 ├── StarSoft-compare.png            # 效果对比图
 └── LICENSE                         # 许可证：MIT + NO CLAUDE License (MITNC-1.0)
 ```
@@ -251,6 +257,8 @@ node tests/compare-psf.cjs
 ---
 
 ## 更新日志
+
+- **0.7.1** 修复强化层跨块接缝、经典柔焦弱邻星暗孔、8 位 RGB 读写、巨星去重与裁剪缩略图定位。保留自动背景参数精度，改善 Windows 安装和卸载。
 
 - **0.7.0** 新增双模型「中亮星过渡」，勾选跟随强化组蒙版后可调。经典柔焦减少高强度下的外圈亮边。[验证说明](tests/validation-0.7.0.md)
 

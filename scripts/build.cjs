@@ -23,6 +23,8 @@ if (mainStart < 0 || mainEnd < 0) {
 const hostBody = mainRaw.slice(mainStart, mainEnd).trimEnd();
 const standaloneEntry = 'try{await starMain(require("uxp").script.executionContext)}catch(err){if(err.number!==9&&err.message!=="已取消")await app.showAlert("StarSoft · "+err.message)}\n';
 const standalone = engineBody + '\n' + hostBody + '\n\n' + standaloneEntry;
+if(!hostBody.includes("const VERSION='"+version+"'"))throw Error('Manifest and host version differ');
+new (Object.getPrototypeOf(async function(){}).constructor)(standalone);
 fs.writeFileSync(path.join(root, 'StarSoft.psjs'), standalone, 'utf8');
 
 // 2. Pure-Node ZIP builder (UTF-8 filenames + deflate level 9)
@@ -41,7 +43,7 @@ function makeZip(entries) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;
-  const now = new Date();
+  const now = new Date(2026,0,1,0,0,0); // Fixed ZIP metadata for reproducible packages.
   const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
   const dosDate = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
 
@@ -131,6 +133,7 @@ const releaseEntries = [
   { name: zipPrefix + '安装教程.md', data: fs.readFileSync(path.join(installerDir, '安装教程.md')) },
   { name: zipPrefix + ccxName, data: ccxBuf },
   { name: zipPrefix + 'StarSoft.psjs', data: Buffer.from(standalone, 'utf8') },
+  { name: zipPrefix + 'installer/common.ps1', data: readUtf8WithBom(path.join(installerDir, 'common.ps1')) },
   { name: zipPrefix + 'installer/install.ps1', data: readUtf8WithBom(path.join(installerDir, 'install.ps1')) },
   { name: zipPrefix + 'installer/uninstall.ps1', data: readUtf8WithBom(path.join(installerDir, 'uninstall.ps1')) },
   ...pluginFiles.map(name => ({
