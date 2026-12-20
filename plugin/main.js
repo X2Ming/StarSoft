@@ -3,7 +3,7 @@
 const StarSoft = require("./engine.js");
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.7.1';
+const VERSION='0.7.2';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
@@ -645,6 +645,47 @@ function samplePoint(src,res,c){
  return {x:axis(c.x,im.width,b.left||0,b.right,b.width,src.w),
          y:axis(c.y,im.height,b.top||0,b.bottom,b.height,src.h)};
 }
+// Read at native depth. Converting a 16-bit thumbnail to 8-bit in getPixels
+// can fail with -32005. applyAlpha:true would matte transparency onto white.
+async function starThumbnailTargets(src,composite){
+ const scale=Math.min(1,512/Math.max(src.w,src.h));
+ const depth=src.bitDepth===8?8:16;
+ const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},
+   targetSize:{width:Math.max(1,Math.round(src.w*scale)),height:Math.max(1,Math.round(src.h*scale))},
+   colorSpace:'RGB',colorProfile:src.profile,componentSize:depth,applyAlpha:false};
+ if(!composite)q.layerID=src.layer.id;
+ const res=await imaging.getPixels(q),im=res&&res.imageData;
+ if(!im)return [];
+ try{
+   const {width:w,height:h,components:n}=im;
+   if(!w||!h||(n!==3&&n!==4))return [];
+   const bits=im.componentSize||depth;
+   const raw=await im.getData(bits===16?{chunky:true,fullRange:true}:{chunky:true});
+   const max=bits===16?65535:255,lum=new Uint8Array(w*h);
+   for(let p=0,j=0;p<lum.length;p++,j+=n){
+     const alpha=n===4?raw[j+3]/max:1;
+     lum[p]=Math.round(Math.max(raw[j],raw[j+1],raw[j+2])*alpha*255/max);
+   }
+   const candidates=[];
+   // A cropped sparse layer may have its brightest stars on its very edges.
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const p=y*w+x,v=lum[p];
+     if(v<28||(x&&v<lum[p-1])||(x+1<w&&v<lum[p+1])||
+        (y&&v<lum[p-w])||(y+1<h&&v<lum[p+w]))continue;
+     let sum=0;
+     for(let j=Math.max(0,y-1);j<=Math.min(h-1,y+1);j++)
+       for(let i=Math.max(0,x-1);i<=Math.min(w-1,x+1);i++)sum+=lum[j*w+i];
+     candidates.push({x,y,score:sum*v});
+   }
+   candidates.sort((a,b)=>b.score-a.score);
+   const minD=Math.max(16,Math.min(w,h)*.08),sel=[];
+   for(const c of candidates){
+     if(sel.every(o=>Math.hypot(o.x-c.x,o.y-c.y)>=minD))sel.push(c);
+     if(sel.length===6)break;
+   }
+   return sel.map(c=>samplePoint(src,res,c));
+ }finally{im.dispose()}
+}
 function localPeak(rgb,b,point=null){
  const w=b.w,h=b.h;
  const lumAt=(x,y)=>{const j=3*(y*w+x);return Math.max(rgb[j],rgb[j+1],rgb[j+2])};
@@ -998,52 +1039,22 @@ async function unifiedDialog(src,data){
    if(probeCache)return probeCache;
    const list=[];
    const probe=async()=>{
-     // Fast whole-frame bright-star finder via one 512px downsampled star read (zero full scan, hits real main stars).
-     let targets=null;
-     try{
-       const sc=Math.min(1,512/Math.max(src.w,src.h));
-       const tw=Math.max(1,Math.round(src.w*sc)),th=Math.max(1,Math.round(src.h*sc));
-       const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:tw,height:th},colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:true};
-       if(!useMultiPass)q.layerID=src.layer.id;
-       const res=await imaging.getPixels(q),im=res&&res.imageData;
-       if(im){
-         try{
-           if(typeof im.getData==='function'&&im.width>4&&im.height>4){
-             const raw=await im.getData({chunky:true});
-             const iw=im.width,ih=im.height,nc=im.components||3;
-             const lum=new Uint8Array(iw*ih);
-             for(let p=0,j=0;p<iw*ih;p++,j+=nc)lum[p]=Math.round(Math.max(raw[j],raw[j+1],raw[j+2])*(nc===4?raw[j+3]/255:1));
-             const cands=[];
-             for(let y=2;y<ih-2;y++)for(let x=2;x<iw-2;x++){
-               const p=y*iw+x,v=lum[p];
-               if(v<28)continue;
-               if(v<lum[p-1]||v<lum[p+1]||v<lum[p-iw]||v<lum[p+iw])continue;
-               let sum=0;
-               for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)sum+=lum[(y+dy)*iw+(x+dx)];
-               cands.push({x,y,score:sum*v});
-             }
-             cands.sort((a,b)=>b.score-a.score);
-             const minD=Math.max(16,Math.min(iw,ih)*.08),sel=[];
-             for(const c of cands){
-               if(sel.length>=6)break;
-               if(sel.every(o=>Math.hypot(o.x-c.x,o.y-c.y)>=minD))sel.push(c);
-             }
-             if(sel.length)targets=sel.map(c=>samplePoint(src,res,c));
-           }
-         }finally{im.dispose()}
-       }
-     }catch(_){}
-     const pts=targets||probes.map(([fx,fy])=>({x:Math.round(fx*src.w),y:Math.round(fy*src.h)}));
+     let pts=[];
+     try{pts=await starThumbnailTargets(src,useMultiPass)}
+     catch(_){/* Older hosts can reject a scaled read. Verify local peaks below. */}
+     if(!pts.length)pts=probes.map(([fx,fy])=>({x:Math.round(fx*src.w),y:Math.round(fy*src.h)}));
      for(const center of pts){
        if(!alive||!manual||step!==2)return;
        const b=cropBox(center,2,240);
        if(list.some(p=>p.key===b.x+'/'+b.y))continue;
        const a=await pixels(src,b,useMultiPass);
-       const s=localPeak(a,b)||{...center,peak:0,r:6};
+       const s=localPeak(a,b);
+       if(!s)continue;
        if(!list.some(p=>Math.hypot(p.x-s.x,p.y-s.y)<12))list.push({...s,key:b.x+'/'+b.y});
      }
    };
    if(useMultiPass)await withIsolatedStars(src,probe,{excludeBoost:true});else await probe();
+   if(!list.length&&alive&&manual&&step===2)return [{x:Math.floor(src.w/2),y:Math.floor(src.h/2),peak:0,r:6}];
    if(list.length&&alive&&manual&&step===2)probeCache=list.sort((a,b)=>(b.peak*Math.pow(b.r||4,1.2))-(a.peak*Math.pow(a.r||4,1.2)));
    return list;
  }

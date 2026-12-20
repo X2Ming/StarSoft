@@ -1,6 +1,6 @@
 # StarSoft
 
-[![Version](https://img.shields.io/badge/version-0.7.1-1473e6.svg)](plugin/manifest.json)
+[![Version](https://img.shields.io/badge/version-0.7.2-1473e6.svg)](plugin/manifest.json)
 [![Photoshop](https://img.shields.io/badge/Photoshop-25.0%2B%20(2024--2026)-31A8FF.svg)](plugin/manifest.json)
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
@@ -97,19 +97,19 @@
 
 | 文件 | 适用平台 / 场景 | 说明 |
 | :--- | :--- | :--- |
-| `StarSoft-0.7.1-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
-| `StarSoft-0.7.1-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
-| `StarSoft-0.7.1.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
+| `StarSoft-0.7.2-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
+| `StarSoft-0.7.2-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
+| `StarSoft-0.7.2.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
 | `StarSoft.psjs` | Win / macOS（免安装） | 单文件 UXP 脚本，通过 PS **文件 → 脚本 → 浏览** 直接运行 |
 
 ### Windows
-1. 下载并完整解压 `StarSoft-0.7.1-Windows.zip`。
+1. 下载并完整解压 `StarSoft-0.7.2-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别各盘符 Photoshop 目录、清理旧版残留并安装启用）。
-3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.1`。
+3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.2`。
 4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 5 个文件（含 `LICENSE`）到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
-1. 下载并解压 `StarSoft-0.7.1-macOS.zip`。
+1. 下载并解压 `StarSoft-0.7.2-macOS.zip`。
 2. 将包内的 **`com.xming.starsoft.local`** 文件夹直接复制到：
    ```text
    /Applications/Adobe Photoshop 2026/Plug-ins/
@@ -133,7 +133,7 @@
 
 ```mermaid
 flowchart LR
-    Open["打开 StarSoft 0.7.1"] --> Detect{"识别当前图层"}
+    Open["打开 StarSoft 0.7.2"] --> Detect{"识别当前图层"}
     Detect -->|"原始星点 / 缩星曲线 / 双层反滤色"| S1["① 银河分区缩星"]
     Detect -->|"星点分层塑型组 / 带剪贴曲线星层"| S2["② 亮星层次强化"]
     Detect -->|"可见星点强化组"| S3["③ 亮星光学柔焦"]
@@ -195,13 +195,13 @@ flowchart LR
 │   ├── core.cjs                    # 圆形各向同性星核强化（0–200%）、保色、暗部保护与分块接缝测试
 │   ├── real.cjs                    # 合成星场 / 可选本地 16 位样片回归测试
 │   ├── compare-psf.cjs             # 可选本地 16 位样片 PSF vs 经典柔焦回归对比
-│   ├── validation-*.md             # 0.5.4 / 0.6.0 / 0.7.0 / 0.7.1 实机验证记录
+│   ├── validation-*.md             # 0.5.4 / 0.6.0 / 0.7.0 / 0.7.1 / 0.7.2 实机验证记录
 │   └── metrics.json                # 历史基线度量数据
 ├── docs/                           # 0.6.0 / 0.7.0 / 0.7.1 实拍对比图
 ├── StarSoft.psjs                   # 构建产物：单文件可执行 UXP 脚本
-├── StarSoft-0.7.1.ccx              # 构建产物：Creative Cloud 安装包
-├── StarSoft-0.7.1-Windows.zip      # 构建产物：Windows 完整发行包
-├── StarSoft-0.7.1-macOS.zip        # 构建产物：macOS 完整发行包
+├── StarSoft-0.7.2.ccx              # 构建产物：Creative Cloud 安装包
+├── StarSoft-0.7.2-Windows.zip      # 构建产物：Windows 完整发行包
+├── StarSoft-0.7.2-macOS.zip        # 构建产物：macOS 完整发行包
 ├── StarSoft-compare.png            # 效果对比图
 ├── AGENTS.md                       # 仓库协议策略规则（MITNC-1.0）
 └── LICENSE                         # 许可证：MIT + NO CLAUDE License (MITNC-1.0)
@@ -261,6 +261,8 @@ node tests/compare-psf.cjs
 ---
 
 ## 更新日志
+
+- **0.7.2** 第②步手动试涂按原生位深和透明度寻找主星，修复透明区域抢占候选位置的问题。[双星定位与实拍验证](tests/validation-0.7.2.md)
 
 - **0.7.1** 修复强化层跨块接缝、经典柔焦弱邻星暗孔、8 位 RGB 读写、巨星去重与裁剪缩略图定位。保留自动背景参数精度，改善 Windows 安装和卸载。
 

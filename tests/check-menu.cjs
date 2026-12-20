@@ -354,7 +354,7 @@ const ctx = {
     }
   }
 };
-let targetSizeBadAlpha = false;
+let starReads=0;
 const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   app: { documents: docs, activeDocument: doc, showAlert: async msg => alerts.push(msg) },
   constants: {
@@ -367,7 +367,10 @@ const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   core: { executeAsModal: async (fn, opt) => { assert.ok(opt.interactive); return fn(ctx); } },
   imaging: {
     getPixels: async q => {
-      if(q.targetSize){if(q.applyAlpha!==true)targetSizeBadAlpha=true;assert.equal(q.applyAlpha,true,'PS 2026 targetSize getPixels requires applyAlpha:true');return {imageData:{...q.targetSize,dispose(){}}}}
+      if(q.targetSize){
+        if(q.applyAlpha===false)starReads++;
+        return {imageData:{...q.targetSize,dispose(){}}};
+      }
       const { left, top, width, height } = q.sourceBounds;
       const bgOn = starlessLayer.visible && doc.layers.includes(starlessLayer);
       const starsOn = doc.layers.some(l => l.id !== starlessLayer.id && l.visible);
@@ -425,6 +428,37 @@ assert.equal(typeof starSoftCmd, 'function');
     const result=await readPixels({doc:{id:9},bitDepth:8},{x:0,y:0,w:2,h:1},true);
     assert.deepEqual([...result],[0,0,0,32896,0,0]);
   }finally{ps.imaging.getPixels=savedGet}
+  // Test the actual selection path with a transparent white exterior and two
+  // known peaks, including a cropped pyramid level. Check both native depths.
+  const find=vm.runInNewContext('starThumbnailTargets',api);
+  for(const bits of [8,16])for(const composite of [true,false]){
+    const max=bits===8?255:65535;
+    const rgba=new (bits===8?Uint8Array:Uint16Array)(360*160*4).fill(max);
+    for(let i=3;i<rgba.length;i+=4)rgba[i]=0;
+    rgba[3]=Math.round(.02*max);
+    rgba[4*(7*360+5)+3]=Math.round(.4*max);
+    rgba[4*(152*360+350)+3]=max;
+    let released=0;
+    ps.imaging.getPixels=async q=>{
+      assert.equal(q.layerID,composite?undefined:17);
+      assert.equal(q.componentSize,bits);
+      assert.equal(q.applyAlpha,false);
+      assert.equal(q.targetSize.width,512);
+      return {level:1,sourceBounds:{left:149,top:97,right:869,bottom:417},
+        imageData:{width:360,height:160,components:4,componentSize:bits,
+          async getData(o){assert.equal(!!o.fullRange,bits===16);return rgba},dispose(){released++}}};
+    };
+    try{
+      const src={doc:{id:1},layer:{id:17},bitDepth:bits,w:2048,h:1024};
+      const got=await find(src,composite);
+      assert.deepEqual(Array.from(got,p=>[p.x,p.y]),[[1700,804],[320,224]]);
+      rgba.fill(0);
+      assert.equal((await find(src,composite)).length,0);
+      rgba[0]=rgba[1]=rgba[2]=rgba[3]=max;
+      assert.equal((await find(src,composite)).length,1);
+      assert.equal(released,3);
+    }finally{ps.imaging.getPixels=savedGet}
+  }
   const isolate=vm.runInNewContext('withIsolatedStars',api);
   const group={id:20,visible:true,layers:[],blendMode:'normal'},stamp={id:21,visible:true};
   const srcIso={doc:{layers:[stamp,group]},starGroup:group};
@@ -907,6 +941,6 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.layers=[curveLayer,star,starlessLayer];doc.activeLayers=[curveLayer];star.visible=true;star.parent=null;
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
-  assert.equal(targetSizeBadAlpha,false,'targetSize getPixels must pass applyAlpha:true in PS 2026');
-  console.log('PASS 0.7.1 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
+  assert.ok(starReads>0,'manual dialog must try native star sampling');
+  console.log('PASS 0.7.2 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

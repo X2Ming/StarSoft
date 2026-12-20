@@ -46,4 +46,4 @@ for(const model of ['moffat','psf']){
  assert.ok(ref>0 && level(.001)>.99*ref && level(.1)>.88*ref);
 }
 for(const x of [62,63.5,79.5])assert.equal(E.choose([{...strong,r:36,x},{...strong,r:36,x:x+65}],4).length,1);
-console.log('PASS 0.7.1 transition gate, protected primary, continuity, seams, warm shoulder');
+console.log('PASS 0.7.2 transition gate, protected primary, continuity, seams, warm shoulder');

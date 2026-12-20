@@ -55,4 +55,4 @@ assert.ok(at(noHole,96)/65535>0.04,'faint neighbor inside bright halo should not
 // Extended nebula knot (ext=0.25) with adaptive=false must still be strongly attenuated
 const knot={...star,ext:.25};
 assert.ok(energy(draw({adaptive:false},[knot]))<.35*energy(draw({adaptive:false},[star])),'adaptive=false must still attenuate extended knots');
-console.log('PASS PSF 0.7.1 · smooth shoulder, no black gap, no white plateau, tint, adaptive attenuation, ext guard, no faint neighbor black hole, seams');
+console.log('PASS PSF 0.7.2 · smooth shoulder, no black gap, no white plateau, tint, adaptive attenuation, ext guard, no faint neighbor black hole, seams');
