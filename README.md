@@ -1,6 +1,6 @@
 # StarSoft
 
-[![Version](https://img.shields.io/badge/version-0.6.0-1473e6.svg)](plugin/manifest.json)
+[![Version](https://img.shields.io/badge/version-0.7.0-1473e6.svg)](plugin/manifest.json)
 [![Photoshop](https://img.shields.io/badge/Photoshop-25.0%2B%20(2024--2026)-31A8FF.svg)](plugin/manifest.json)
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
@@ -13,6 +13,18 @@
 ---
 
 ## 效果预览
+
+### 0.7.0 实测 · 中亮星过渡
+
+在第 ③ 步勾选 **跟随强化组蒙版**，从 **中亮星过渡 50%** 开始。需要先有可见的星点强化组，纯黑蒙版请先涂出想处理的星。设为 0% 可关闭这项补偿。经典柔焦的高强度亮边修正独立生效。
+
+左图为 0.6.0，右图为 0.7.0。两边共用同一张强化组蒙版。门槛 1.8 时重点看原有中亮星的外晕，门槛 4.0 时重点看哪些星重新参与柔焦。标注数量为整个 2048 × 2048 测试区的入选数。
+
+[![PSF 中亮星过渡对比](docs/StarSoft-0.7.0-PSF.png)](docs/StarSoft-0.7.0-PSF.png)
+
+[![经典柔焦暖星外圈亮边对比](docs/StarSoft-0.7.0-ring.png)](docs/StarSoft-0.7.0-ring.png)
+
+[门槛 4.0 对比](docs/StarSoft-0.7.0-threshold.png) · [经典柔焦三场景](docs/StarSoft-0.7.0-classic.png) · [实测参数与限制](tests/validation-0.7.0.md)
 
 ### 0.6.0 实测 · 亮星强化 × 柔焦全阶段五档联动对比（三场景）
 
@@ -78,19 +90,19 @@
 
 | 文件 | 适用平台 / 场景 | 说明 |
 | :--- | :--- | :--- |
-| `StarSoft-0.6.0-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
-| `StarSoft-0.6.0-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
-| `StarSoft-0.6.0.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
+| `StarSoft-0.7.0-Windows.zip` | Windows（推荐） | 含一键自动安装脚本（UPIA + 本地 Plug-ins 回退）、`.ccx`、`.psjs` 与图文教程 |
+| `StarSoft-0.7.0-macOS.zip` | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
+| `StarSoft-0.7.0.ccx` | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
 | `StarSoft.psjs` | Win / macOS（免安装） | 单文件 UXP 脚本，通过 PS **文件 → 脚本 → 浏览** 直接运行 |
 
 ### Windows
-1. 下载并完整解压 `StarSoft-0.6.0-Windows.zip`。
+1. 下载并完整解压 `StarSoft-0.7.0-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别各盘符 Photoshop 目录、清理旧版残留并安装启用）。
-3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.6.0`。
+3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.0`。
 4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 4 个文件到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
-1. 下载并解压 `StarSoft-0.6.0-macOS.zip`。
+1. 下载并解压 `StarSoft-0.7.0-macOS.zip`。
 2. 将包内的 **`com.xming.starsoft.local`** 文件夹直接复制到：
    ```text
    /Applications/Adobe Photoshop 2026/Plug-ins/
@@ -114,7 +126,7 @@
 
 ```mermaid
 flowchart LR
-    Open["打开 StarSoft 0.6.0"] --> Detect{"识别当前图层"}
+    Open["打开 StarSoft 0.7.0"] --> Detect{"识别当前图层"}
     Detect -->|"原始星点 / 缩星曲线 / 双层反滤色"| S1["① 银河分区缩星"]
     Detect -->|"星点分层塑型组 / 带剪贴曲线星层"| S2["② 亮星层次强化"]
     Detect -->|"可见星点强化组"| S3["③ 亮星光学柔焦"]
@@ -143,7 +155,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **① 银河分区缩星** | `银河类型预设`（通用 / 夏银拱 / 冬银拱）<br>`银河范围（黑场）` / `羽化平滑`<br>`蒙版地平渐变扣除`（高级区） | 通用档默认地平渐变 `0%`，夏/冬银拱预设分别为 `20%` / `75%`；大地景构图可先点 PS **选择 → 天空**，自动色阶将仅统计选区内天空；已有蒙版默认受保护需勾选「允许替换」。 |
 | **② 亮星层次强化** | 星核强化 / 高光保色 / 混合模式 / 叠层数量 / 组不透明度 | 默认 3 层滤色、星核强化 0%、纯黑蒙版。自动圆斑按背景补偿得分排序。 |
-| **③ 亮星光学柔焦** | `经典柔焦` vs `PSF 星晕`<br>`强度` / `扩散范围` / `亮星门槛`<br>`跟随强化组蒙版` / `银河亮星补偿` | **经典柔焦**偏宽柔远晕（可调 `远晕占比`）；**PSF 星晕**默认 `240% / 1.25× / 95% 保色`，保护缩星后的星核紧凑感；两模型均支持跟随第 2 步手绘蒙版。 |
+| **③ 亮星光学柔焦** | `经典柔焦` vs `PSF 星晕`<br>`强度` / `扩散范围` / `亮星门槛`<br>`跟随强化组蒙版` / `中亮星过渡` / `银河亮星补偿` | **经典柔焦**偏宽柔远晕（可调 `远晕占比`）；**PSF 星晕**默认 `240% / 1.25× / 95% 保色`，保护缩星后的星核紧凑感；两模型均支持跟随第 2 步手绘蒙版。 |
 
 ---
 
@@ -175,11 +187,11 @@ flowchart LR
 │   ├── real.cjs                    # 合成星场 / 可选本地 16 位样片回归测试
 │   ├── compare-psf.cjs             # 可选本地 16 位样片 PSF vs 经典柔焦回归对比
 │   └── metrics.json                # 基线度量数据
-├── docs/                           # 0.6.0 三场景五档强化 × 柔焦联动实测对比图
+├── docs/                           # 新旧版三场景实拍对比图
 ├── StarSoft.psjs                   # 构建产物：单文件可执行 UXP 脚本
-├── StarSoft-0.6.0.ccx              # 构建产物：Creative Cloud 安装包
-├── StarSoft-0.6.0-Windows.zip      # 构建产物：Windows 完整发行包
-├── StarSoft-0.6.0-macOS.zip        # 构建产物：macOS 完整发行包
+├── StarSoft-0.7.0.ccx              # 构建产物：Creative Cloud 安装包
+├── StarSoft-0.7.0-Windows.zip      # 构建产物：Windows 完整发行包
+├── StarSoft-0.7.0-macOS.zip        # 构建产物：macOS 完整发行包
 └── StarSoft-compare.png            # 效果对比图
 ```
 
@@ -203,6 +215,7 @@ node scripts/build.cjs
 # 2. 运行全套自动化测试
 node tests/check-menu.cjs
 node tests/core.cjs
+node tests/transition.cjs
 node tests/optics.cjs
 node tests/psf.cjs
 node tests/real.cjs
@@ -214,6 +227,7 @@ node tests/compare-psf.cjs
 | 测试脚本 | 验证范围 | 外部依赖 |
 | :--- | :--- | :--- |
 | `tests/check-menu.cjs` | 产物同步、单步回滚、三步向导交互、稀疏蒙版读回、双模型跟随蒙版、背景场复用、接缝一致性 | 无 |
+| `tests/transition.cjs` | 中亮星过渡、黑蒙版排除、强星保护、接缝、经典柔焦高强度亮边 | 无 |
 | `tests/core.cjs` | 星核强化零值兼容、RGB 比例、弱信号、星肩和分块一致性 | 无 |
 | `tests/optics.cjs` | 双尺度光晕剖面、地平渐变扣除、圆斑蒙版单调性、200% 背景补偿增益与保色单调性 | 无 |
 | `tests/psf.cjs` | PSF 星核紧凑保护、无黑沟单调性、无平顶白圈、Moffat 星翼拟合减量、弱邻星无黑洞、弥散结抑制、分块接缝 | 无 |
@@ -235,6 +249,8 @@ node tests/compare-psf.cjs
 ---
 
 ## 更新日志
+
+- **0.7.0** 新增双模型「中亮星过渡」，勾选跟随强化组蒙版后可调。经典柔焦减少高强度下的外圈亮边。[验证说明](tests/validation-0.7.0.md)
 
 - **0.6.0** 新增圆形各向同性「星核强化」（开放至 `200%`）、叠层扩展至 `1–10` 层、自动圆斑**按星等对数分级**（95% 分位防单星拉偏，最多 150 颗）、全图快速主星抽样白笔试涂、自适应试涂半径、全图定位、局部倍率缩放与平移视野同步对比，保留经典与 PSF 双模型。[验证说明](tests/validation-0.6.0.md)
 

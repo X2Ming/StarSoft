@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.6.0 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.7.0 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -545,17 +545,29 @@ const StarSoft = (()=>{
   }
   return stars;
  }
+ // Follow mode already has a spatial selection. Ease the second score gate
+ // towards the boost detection floor; never replace the user's mask opacity.
+ function followThreshold(opt){
+   const t=opt.threshold===undefined?4:opt.threshold;
+   const u=opt.followMask?clip(opt.transition||0):0;
+   return t-Math.max(0,t-1.5)*(1-Math.pow(1-u,1.4));
+ }
  function choose(stars,optOrThreshold=4){
    const opt=typeof optOrThreshold==='number'?{threshold:optOrThreshold}:(optOrThreshold||{});
-   const threshold=opt.threshold===undefined?4:opt.threshold;
+   const threshold=followThreshold(opt);
+   const transition=opt.followMask?clip(opt.transition||0):0;
    const scored=[];
    for(const s of stars){
      const c=starComp(s,opt);
      if(c.haKeep<.15)continue;
      if(c.scoreEff>threshold){
+       // Smooth shoulder for middle scores. Do not drive saturated primaries
+       // harder or spread close faint neighbors into the background.
+       const middle=transition*smooth(1.5,3.3,c.scoreEff)*(1-smooth(4.2,8.5,c.scoreEff));
        scored.push(Object.assign({},s,{
          pEff:c.pEff,scoreEff:c.scoreEff,bgEff:c.bg,bgWeight:c.eff,bgLvl:c.lvl,
-         screenGain:c.screenGain,rangeScale:c.rangeScale,haKeep:c.haKeep,
+         screenGain:c.screenGain,rangeScale:c.rangeScale*(1+.32*middle),haKeep:c.haKeep,
+         haloGain:1+1.15*middle,
          select:smooth(threshold,threshold*1.8,c.scoreEff)
        }));
      }
@@ -624,7 +636,7 @@ const StarSoft = (()=>{
      const keep=s.haKeep===undefined?1-clip(s.ha||0):s.haKeep;
      const extAtten=adaptive?(1-.45*smooth(.06,.28,s.ext||0)):(1-.84*smooth(.032,.225,s.ext||0));
      // Compress drive BEFORE multiplying the radial profile so high strength stays steep, luminous, and free of flat rings.
-     const drive=amount*.20*s.select*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
+     const drive=amount*.20*s.select*(s.haloGain||1)*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
      if(!(drive>0)||!(peak>0))continue;
      const hiAmt=smooth(.28,1.15,drive);
      const knee=lock?.25:.31,span=lock?.33:.40;
@@ -676,6 +688,8 @@ const StarSoft = (()=>{
    return {rgb,touched}
  }
  function paint(stars,box,options={}){
+   // Stable accumulation for overlapping Float32 halos, independent of selection order.
+   if(stars.length>1)stars=stars.slice().sort((a,b)=>a.y-b.y||a.x-b.x);
    if(options.model==='psf')return paintPSF(stars,box,options);
    const {x,y,w,h}=box;
    const amount=options.amount===undefined?1:options.amount,baseRange=options.range||1,model=options.model||'moffat';
@@ -691,23 +705,25 @@ const StarSoft = (()=>{
      const pUse=s.pEff===undefined?s.p:s.pEff;
      const gUse=s.screenGain===undefined?1:s.screenGain;
      const haKeep=s.haKeep===undefined?(1-clip(s.ha||0)):s.haKeep;
-     const a=amount*.16*k*s.select*s.reliability*(.58+.42*pUse)*gUse*haKeep*(1-.84*smooth(.032,.225,s.ext));
+     const a=amount*.16*k*s.select*(s.haloGain||1)*s.reliability*(.58+.42*pUse)*gUse*haKeep*(1-.84*smooth(.032,.225,s.ext));
      if(a<=0)continue;
-     // Adaptively soften inner core transition at high intensity (400%-500% / high gain) to prevent core rings.
-     const hiAmt=smooth(.30,1.40,a);
-     const innerHi=.98+.62*hiAmt;
-     const coreEnd=.72+.46*hiAmt;
+     // Compress the amplitude before shaping the wing. A second, widening
+     // inner gate can leave a visible rim, especially with linear dodge.
+     const add=options.blendMode==='linearDodge';
+     const knee=add?.18:.38,span=add?.25:.40;
+     const amplitude=a<=knee?a:knee+span*(1-Math.exp(-(a-knee)/span));
+     const innerHi=add?1.02+.17*smooth(.20,.66,amplitude):.98+.62*smooth(.38,1.40,a);
+     const coreEnd=.72;
      coreMeta.push({s,coreEnd});
      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
       let yy=(j-v)*(j-v);
       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
        let d2=(i-u)*(i-u)+yy;
        if(d2>R*R||d2<.2025*r*r)continue;
-       const t=Math.sqrt(d2)/r,far=options.far||0,z=a*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
+       const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
        if(z<.5/65535)continue;
        let b=(i+w*j)*3;touched=true;
-       // Smooth intensity roll-off preserving RGB hue ratios without bright ring overshoots.
-       const gain=z<=.28?z:.28+.34*(1-Math.exp(-(z-.28)/.34));
+       const gain=z;
        for(let c=0;c<3;c++){
          const val=gain*(1-(1-s.color[c])*(options.tint===undefined?1:options.tint));
          acc[b+c]=1-(1-acc[b+c])*(1-val);
@@ -821,13 +837,13 @@ const StarSoft = (()=>{
  return {
    protectRGB,boostPixels,corePad,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
-   resolvePreset,suggestPreset,starComp,scan,choose,fitWing,paint,tiles,bounds,
+   resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };
 })();
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.6.0';
+const VERSION='0.7.0';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
@@ -1723,6 +1739,9 @@ async function unifiedDialog(src,data){
    ${sl('amt','柔焦强度　240%',0,500,240)}
    ${sl('size','扩散范围　1.25 ×',55,200,125)}
    ${sl('sel','亮星门槛　4.0',15,100,40)}
+   <div id="followBox"><sp-checkbox id="followMask">跟随强化组蒙版</sp-checkbox>
+    <div id="transitionBox">${sl('transition','中亮星过渡',0,100,50)}</div>
+   </div>
    <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;margin-top:8px"><sp-body size="S">柔焦层混合模式</sp-body>${picker('b3','screen')}</div>
    ${row('银河亮星补偿'+selTag,btn('p_auto','通用',3)+btn('p_summer','夏银拱',3)+btn('p_winter','冬银拱',3)+btn('p_off','关闭',0))}
    <div style="margin-top:4px"><sp-checkbox id="only">仅看星点层（临时隐藏银河背景对比）</sp-checkbox></div>
@@ -1730,7 +1749,6 @@ async function unifiedDialog(src,data){
     <div><sp-checkbox id="lockCore" checked>紧凑保护星核</sp-checkbox></div>
     <div><sp-checkbox id="adaptive" checked>已有星晕自动减量</sp-checkbox></div>
    </div>
-   <div id="followBox"><sp-checkbox id="followMask">跟随强化组蒙版</sp-checkbox></div>
    ${advBtn(3)}
    <div id="adv3" style="display:none">
     <div id="farBox">${sl('far','远晕占比',0,100,28)}</div>${sl('tint','光晕保色',0,100,95)}
@@ -1893,6 +1911,7 @@ async function unifiedDialog(src,data){
    $('psfOptions').style.display=psf?'block':'none';
    $('farBox').style.display=psf?'none':'block';
    $('followBox').style.display=src.boostGroup?'block':'none';
+   $('transitionBox').style.display=src.boostGroup&&$('followMask').checked?'block':'none';
    for(const k of [1,2,3]){
      const el=$('st'+k);
      el.variant=step===k?'cta':'secondary';
@@ -1963,6 +1982,7 @@ async function unifiedDialog(src,data){
      far:Number($('far').value)/100,tint:Number($('tint').value)/100,model:softModel,bgBoost:Number($('bgboost').value)/100,bgBlack,bgGamma:Number($('bggam').value)/100,
      lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),
      followMask:Boolean(src.boostGroup&&$('followMask').checked),
+     transition:Number($('transition').value)/100,
      bgWhite,gradSub:Number($('grad').value)/100,hiProtect:arch.hiProtect,tailTrim:arch.tailTrim,densityGate:arch.densityGate,
      blendMode:pickVal('b3','screen')
    };
@@ -2055,7 +2075,7 @@ async function unifiedDialog(src,data){
  }
  async function refreshSoft(){
    const opt=getSoftOpts(),only=$('only').checked,display=(view3==='on'),solo=(view3==='solo'),mask=(view3==='mask');
-   const choiceKey=[opt.followMask,opt.threshold,opt.bgBoost,opt.bgBlack,opt.bgGamma,opt.bgWhite,opt.gradSub,opt.hiProtect,opt.tailTrim].join('/');
+   const choiceKey=[opt.followMask,opt.transition,opt.threshold,opt.bgBoost,opt.bgBlack,opt.bgGamma,opt.bgWhite,opt.gradSub,opt.hiProtect,opt.tailTrim].join('/');
    if(choiceKey!==prevChoiceKey){
      const prevStar=chosen[i];
      const candidates=StarSoft.choose(all,opt);
@@ -2143,6 +2163,7 @@ async function unifiedDialog(src,data){
    $('amtlabel').textContent='柔焦强度　'+Math.round(o.amount*100)+'%';
    $('sizelabel').textContent='扩散范围　'+o.range.toFixed(2)+' ×';
    $('sellabel').textContent='亮星门槛　'+o.threshold.toFixed(1);
+   $('transitionlabel').textContent='中亮星过渡　'+Math.round(o.transition*100)+'%　·　有效门槛 '+StarSoft.followThreshold(o).toFixed(2);
    $('bgboostlabel').textContent='背景补偿　'+Math.round(o.bgBoost*100)+'%';
    $('bgblklabel').textContent='色阶黑场　'+Math.round(o.bgBlack*100)+'%';
    $('bggamlabel').textContent='色阶灰场　'+o.bgGamma.toFixed(2);
@@ -2164,9 +2185,9 @@ async function unifiedDialog(src,data){
    refresh();
  }
  markSoftPreset('auto');
- const prefs=['blayers','core','keep','far','tint','amt','size','sel','bsel','bgrade','bop','bfea','bgra','mprot'];
+ const prefs=['blayers','core','keep','far','tint','amt','size','sel','transition','bsel','bgrade','bop','bfea','bgra','mprot'];
  try{
-   const p=JSON.parse(localStorage.getItem('starsoft.060')||localStorage.getItem('starsoft.053')||localStorage.getItem('starsoft.052')||localStorage.getItem('starsoft.051')||'{}');
+   const p=JSON.parse(localStorage.getItem('starsoft.070')||localStorage.getItem('starsoft.060')||localStorage.getItem('starsoft.053')||localStorage.getItem('starsoft.052')||localStorage.getItem('starsoft.051')||'{}');
    if(p.model==='psf')softModel='psf';
    $('lockCore').checked=p.lockCore!==false;$('adaptive').checked=p.adaptive!==false;
    for(const k of prefs)if(Number.isFinite(p[k]))$(k).value=p[k];
@@ -2180,7 +2201,7 @@ async function unifiedDialog(src,data){
  for(const k of [1,2,3])on('st'+k,'click',()=>{if(k===1||canStars){step=k;loadErr=null;update()}});
  for(const k of [1,2,3])on('adv'+k+'btn','click',()=>{adv[k]=!adv[k];syncUI()});
  for(const mode of ['manual','autoDab'])on(mode,'click',()=>{manual=mode==='manual';resetPort(2);bi=0;update()});
- for(const id of ['blayers','core','keep','far','tint','amt','size','sel','bsel','bgrade','bfea','bgra','bop']){on(id,'change',update);on(id,'input',update)}
+ for(const id of ['blayers','core','keep','far','tint','amt','size','sel','transition','bsel','bgrade','bfea','bgra','bop']){on(id,'change',update);on(id,'input',update)}
  for(const id of ['only','b1','b2','b3'])on(id,'change',update);
  const onManualSoft=()=>{if(softPreset!=='custom')markSoftPreset('custom');update()};
  for(const id of ['bgboost','bgblk','bggam','bgwht','grad']){on(id,'change',onManualSoft);on(id,'input',onManualSoft)}
@@ -2260,7 +2281,7 @@ async function unifiedDialog(src,data){
  on('reset','click',()=>{
    if(step===1){applyMaskPreset('auto');setPick('b1',defB1);view1='mask';if(isAdj)$('mprot').value=78;}
    else if(step===2){resetPort(2);ports[2].zoom=1;manual=true;dab=null;sampleIndex=0;$('blayers').value=3;$('core').value=0;$('keep').value=60;$('bsel').value=30;$('bgrade').value=60;$('bfea').value=20;$('bgra').value=70;$('bop').value=100;setPick('b2','screen');view2='fx';}
-   else{resetPort(3);ports[3].zoom=1;softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;$('followMask').checked=false;$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
+   else{resetPort(3);ports[3].zoom=1;softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;$('followMask').checked=false;$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('transition').value=50;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
    update();
  });
  on('apply','click',()=>{
@@ -2268,7 +2289,7 @@ async function unifiedDialog(src,data){
    if(step===1)value={action:'mask',opt:getMaskOpts()};
    else if(step===2)value={action:'boost',chosen:manual?[]:bChosen,opt:getBoostOpts()};
    else value={action:'soft',chosen,opt:getSoftOpts()};
-   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:Number($('blayers').value),b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.060',JSON.stringify(p))}catch(_){}
+   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:Number($('blayers').value),b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.070',JSON.stringify(p))}catch(_){}
    d.close('apply');
  });
  on('cancel','click',()=>{alive=false;d.close('cancel')});

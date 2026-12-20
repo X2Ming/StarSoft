@@ -1,4 +1,4 @@
-// X_ming StarSoft 0.6.0 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.7.0 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -545,17 +545,29 @@ const StarSoft = (()=>{
   }
   return stars;
  }
+ // Follow mode already has a spatial selection. Ease the second score gate
+ // towards the boost detection floor; never replace the user's mask opacity.
+ function followThreshold(opt){
+   const t=opt.threshold===undefined?4:opt.threshold;
+   const u=opt.followMask?clip(opt.transition||0):0;
+   return t-Math.max(0,t-1.5)*(1-Math.pow(1-u,1.4));
+ }
  function choose(stars,optOrThreshold=4){
    const opt=typeof optOrThreshold==='number'?{threshold:optOrThreshold}:(optOrThreshold||{});
-   const threshold=opt.threshold===undefined?4:opt.threshold;
+   const threshold=followThreshold(opt);
+   const transition=opt.followMask?clip(opt.transition||0):0;
    const scored=[];
    for(const s of stars){
      const c=starComp(s,opt);
      if(c.haKeep<.15)continue;
      if(c.scoreEff>threshold){
+       // Smooth shoulder for middle scores. Do not drive saturated primaries
+       // harder or spread close faint neighbors into the background.
+       const middle=transition*smooth(1.5,3.3,c.scoreEff)*(1-smooth(4.2,8.5,c.scoreEff));
        scored.push(Object.assign({},s,{
          pEff:c.pEff,scoreEff:c.scoreEff,bgEff:c.bg,bgWeight:c.eff,bgLvl:c.lvl,
-         screenGain:c.screenGain,rangeScale:c.rangeScale,haKeep:c.haKeep,
+         screenGain:c.screenGain,rangeScale:c.rangeScale*(1+.32*middle),haKeep:c.haKeep,
+         haloGain:1+1.15*middle,
          select:smooth(threshold,threshold*1.8,c.scoreEff)
        }));
      }
@@ -624,7 +636,7 @@ const StarSoft = (()=>{
      const keep=s.haKeep===undefined?1-clip(s.ha||0):s.haKeep;
      const extAtten=adaptive?(1-.45*smooth(.06,.28,s.ext||0)):(1-.84*smooth(.032,.225,s.ext||0));
      // Compress drive BEFORE multiplying the radial profile so high strength stays steep, luminous, and free of flat rings.
-     const drive=amount*.20*s.select*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
+     const drive=amount*.20*s.select*(s.haloGain||1)*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
      if(!(drive>0)||!(peak>0))continue;
      const hiAmt=smooth(.28,1.15,drive);
      const knee=lock?.25:.31,span=lock?.33:.40;
@@ -676,6 +688,8 @@ const StarSoft = (()=>{
    return {rgb,touched}
  }
  function paint(stars,box,options={}){
+   // Stable accumulation for overlapping Float32 halos, independent of selection order.
+   if(stars.length>1)stars=stars.slice().sort((a,b)=>a.y-b.y||a.x-b.x);
    if(options.model==='psf')return paintPSF(stars,box,options);
    const {x,y,w,h}=box;
    const amount=options.amount===undefined?1:options.amount,baseRange=options.range||1,model=options.model||'moffat';
@@ -691,23 +705,25 @@ const StarSoft = (()=>{
      const pUse=s.pEff===undefined?s.p:s.pEff;
      const gUse=s.screenGain===undefined?1:s.screenGain;
      const haKeep=s.haKeep===undefined?(1-clip(s.ha||0)):s.haKeep;
-     const a=amount*.16*k*s.select*s.reliability*(.58+.42*pUse)*gUse*haKeep*(1-.84*smooth(.032,.225,s.ext));
+     const a=amount*.16*k*s.select*(s.haloGain||1)*s.reliability*(.58+.42*pUse)*gUse*haKeep*(1-.84*smooth(.032,.225,s.ext));
      if(a<=0)continue;
-     // Adaptively soften inner core transition at high intensity (400%-500% / high gain) to prevent core rings.
-     const hiAmt=smooth(.30,1.40,a);
-     const innerHi=.98+.62*hiAmt;
-     const coreEnd=.72+.46*hiAmt;
+     // Compress the amplitude before shaping the wing. A second, widening
+     // inner gate can leave a visible rim, especially with linear dodge.
+     const add=options.blendMode==='linearDodge';
+     const knee=add?.18:.38,span=add?.25:.40;
+     const amplitude=a<=knee?a:knee+span*(1-Math.exp(-(a-knee)/span));
+     const innerHi=add?1.02+.17*smooth(.20,.66,amplitude):.98+.62*smooth(.38,1.40,a);
+     const coreEnd=.72;
      coreMeta.push({s,coreEnd});
      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
       let yy=(j-v)*(j-v);
       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
        let d2=(i-u)*(i-u)+yy;
        if(d2>R*R||d2<.2025*r*r)continue;
-       const t=Math.sqrt(d2)/r,far=options.far||0,z=a*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
+       const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
        if(z<.5/65535)continue;
        let b=(i+w*j)*3;touched=true;
-       // Smooth intensity roll-off preserving RGB hue ratios without bright ring overshoots.
-       const gain=z<=.28?z:.28+.34*(1-Math.exp(-(z-.28)/.34));
+       const gain=z;
        for(let c=0;c<3;c++){
          const val=gain*(1-(1-s.color[c])*(options.tint===undefined?1:options.tint));
          acc[b+c]=1-(1-acc[b+c])*(1-val);
@@ -821,7 +837,7 @@ const StarSoft = (()=>{
  return {
    protectRGB,boostPixels,corePad,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
-   resolvePreset,suggestPreset,starComp,scan,choose,fitWing,paint,tiles,bounds,
+   resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };
 })();
