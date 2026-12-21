@@ -1,6 +1,6 @@
 # StarSoft
 
-[![Version](https://img.shields.io/badge/version-0.7.3-1473e6.svg)](plugin/manifest.json)
+[![Version](https://img.shields.io/badge/version-0.7.4-1473e6.svg)](plugin/manifest.json)
 [![Photoshop](https://img.shields.io/badge/Photoshop-25.0%2B%20(2024--2026)-31A8FF.svg)](plugin/manifest.json)
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
@@ -92,19 +92,19 @@
 
 | 文件 | 适用平台 / 场景 | 说明 |
 | :--- | :--- | :--- |
-| [`StarSoft-0.7.3-Windows.zip`](StarSoft-0.7.3-Windows.zip) | Windows（推荐） | 含一键自动安装/卸载脚本（UPIA 升级 + 本地 Plug-ins 回退备份）、`.ccx`、`.psjs` 与教程 |
-| [`StarSoft-0.7.3-macOS.zip`](StarSoft-0.7.3-macOS.zip) | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
-| [`StarSoft-0.7.3.ccx`](StarSoft-0.7.3.ccx) | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
+| [`StarSoft-0.7.4-Windows.zip`](StarSoft-0.7.4-Windows.zip) | Windows（推荐） | 含一键自动安装/卸载脚本（UPIA 升级 + 本地 Plug-ins 回退备份）、`.ccx`、`.psjs` 与教程 |
+| [`StarSoft-0.7.4-macOS.zip`](StarSoft-0.7.4-macOS.zip) | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
+| [`StarSoft-0.7.4.ccx`](StarSoft-0.7.4.ccx) | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
 | [`StarSoft.psjs`](StarSoft.psjs) | Win / macOS（免安装） | 单文件 UXP 脚本，通过 PS **文件 → 脚本 → 浏览** 直接运行 |
 
 ### Windows
-1. 下载并完整解压 `StarSoft-0.7.3-Windows.zip`。
+1. 下载并完整解压 `StarSoft-0.7.4-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别全盘 Photoshop 目录，优先通过 Adobe UPIA 原位升级并安全备份本地旧副本；无 CC 时自动回退复制到 `Plug-ins\com.xming.starsoft.local\`）。
-3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.3`。
+3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.4`。
 4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 5 个文件（含 `LICENSE`）到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
-1. 下载并解压 `StarSoft-0.7.3-macOS.zip`。
+1. 下载并解压 `StarSoft-0.7.4-macOS.zip`。
 2. 将包内的 **`com.xming.starsoft.local`** 文件夹直接复制到：
    ```text
    /Applications/Adobe Photoshop 2026/Plug-ins/
@@ -318,6 +318,7 @@ node tests/compare-psf.cjs
 
 ## 更新日志
 
+- **0.7.4**：修复含自定义或嵌入式 ICC 色彩配置文件（如 Siril / PixInsight / 广色域 TIFF）的文档在读取预览或写入像素时触发 Photoshop 底层 `Code: -26120` 报错的问题（`imaging.getPixels` 优先省略 `colorProfile` 按文档原生色彩空间读取，`createImageDataFromBuffer` / `putPixels` 与预览 JPEG 编码增加安全色彩配置回退与缓存）。
 - **0.7.3**：修复超大饱和平顶亮星（如未缩星 0 等织女星、天狼星或行星）在局部极大值平顶偏置与星肩噪点下被拆成错位双峰导致星核拉偏的问题（引入有界连通域平顶质心预居中、大星质心阶梯与星翼伪峰抑制，保持跨块确定性且不误并紧邻双星）；完善 README 与双端教程中关于前置轮廓缩星塑型与分区曲线配合的说明。[验证记录](tests/validation-0.7.3.md)
 - **0.7.2**：第 ② 步手动试涂按原生位深与真实 Alpha 寻找主星，彻底修复透明星层被白底抢占候选位置的问题。[验证记录](tests/validation-0.7.2.md)
 - **0.7.1**：修复第 ② 步星核强化跨 `1024px` 分块接缝（误差 `33,045 → 0`）、经典柔焦弱邻星暗孔、8 位 RGB 原生读写、巨星去重网格（`pad=128 / 80px`）与裁剪缩略图坐标换算；保留自动背景浮点精度；重构 Windows 安装/卸载器支持原位安全升级与本地备份。[验证记录与接缝对比](tests/validation-0.7.1.md) · [跨块接缝图](docs/StarSoft-0.7.1-seam.png)

@@ -3,7 +3,8 @@
 const StarSoft = require("./engine.js");
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.7.3';
+const VERSION='0.7.4';
+const SRGB_PROFILE='sRGB IEC61966-2.1';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
@@ -152,17 +153,72 @@ function hasSelection(doc){
  try{return Boolean(doc.selection&&doc.selection.bounds);}catch(_){return false}
 }
 // Keep the computation in full-range Uint16, convert only at the host boundary.
-function rgbImage(src,box,channels,buf){
+async function getPixelsSafe(src,q){
+ // Omit colorProfile first so Photoshop reads the document's native RGB profile directly
+ // without rejecting custom/embedded ICC names (e.g. Siril/PixInsight/P3 profiles -> Error -26120).
+ try{
+   const res=await imaging.getPixels(q);
+   const cp=res&&res.imageData&&res.imageData.colorProfile;
+   if(cp&&typeof cp==='string'&&src&&!src.safeProfile)src.safeProfile=cp;
+   return res;
+ }catch(err){
+   const cands=[];
+   if(src&&src.profile)cands.push(src.profile);
+   if(!cands.includes(SRGB_PROFILE))cands.push(SRGB_PROFILE);
+   for(const cp of cands){
+     try{
+       const res=await imaging.getPixels(Object.assign({},q,{colorProfile:cp}));
+       if(src&&!src.safeProfile)src.safeProfile=cp;
+       return res;
+     }catch(_){}
+   }
+   throw err;
+ }
+}
+async function createRgbImageSafe(src,buf,baseOpt,forPreview=false){
+ const cands=forPreview?[SRGB_PROFILE,'']:[];
+ if(!forPreview){
+   if(src&&src.safeProfile!==undefined&&src.safeProfile!==null)cands.push(src.safeProfile);
+   if(src&&src.profile&&!cands.includes(src.profile))cands.push(src.profile);
+   if(!cands.includes(''))cands.push('');
+   if(!cands.includes(SRGB_PROFILE))cands.push(SRGB_PROFILE);
+ }
+ let lastErr=null;
+ for(const cp of cands){
+   try{
+     const opt=Object.assign({},baseOpt,{colorProfile:cp});
+     const im=await imaging.createImageDataFromBuffer(buf,opt);
+     if(!forPreview&&src&&src.safeProfile===undefined)src.safeProfile=cp;
+     return im;
+   }catch(e){lastErr=e;}
+ }
+ throw lastErr;
+}
+async function rgbImage(src,box,channels,buf){
  const depth=src.bitDepth===8?8:16;
- const opt={width:box.w,height:box.h,components:channels,componentSize:depth,chunky:true,colorSpace:'RGB',colorProfile:src.profile};
+ const opt={width:box.w,height:box.h,components:channels,componentSize:depth,chunky:true,colorSpace:'RGB'};
  if(depth===16)opt.fullRange=true;
  else buf=Uint8Array.from(buf,v=>Math.round(v/257));
- return imaging.createImageDataFromBuffer(buf,opt);
+ return createRgbImageSafe(src,buf,opt,false);
+}
+async function putRgbTileSafe(src,doc,layerID,box,channels,buf){
+ const writeOnce=async()=>{
+   const im=await rgbImage(src,box,channels,buf);
+   try{await imaging.putPixels({documentID:doc.id,layerID,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false})}
+   finally{im.dispose()}
+ };
+ try{await writeOnce();}
+ catch(e){
+   if(src&&src.safeProfile!==''){
+     src.safeProfile='';
+     await writeOnce();
+   }else{throw e;}
+ }
 }
 async function pixels(src,b,view=false,layerID=null){
- const q={documentID:src.doc.id,sourceBounds:{left:b.x,top:b.y,width:b.w,height:b.h},componentSize:src.bitDepth===8?8:16,colorSpace:"RGB",colorProfile:src.profile,applyAlpha:false};
+ const q={documentID:src.doc.id,sourceBounds:{left:b.x,top:b.y,width:b.w,height:b.h},componentSize:src.bitDepth===8?8:16,colorSpace:"RGB",applyAlpha:false};
  if(!view)q.layerID=layerID===null?src.layer.id:layerID;
- const res=await imaging.getPixels(q),im=res.imageData;
+ const res=await getPixelsSafe(src,q),im=res.imageData;
  const result=new Uint16Array(b.w*b.h*3);
  if(!im)return result;
  try{
@@ -370,9 +426,7 @@ async function addLayer(src,ctx,stars,opt){
      if(!(rgb[v]||rgb[v+1]||rgb[v+2]))continue;
      rgba[u]=rgb[v];rgba[u+1]=rgb[v+1];rgba[u+2]=rgb[v+2];rgba[u+3]=65535;
    }
-   const im=await rgbImage(src,box,4,rgba);
-   try{await imaging.putPixels({documentID:doc.id,layerID:output.id,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false});count++}
-   finally{im.dispose()}
+   await putRgbTileSafe(src,doc,output.id,box,4,rgba);count++
   }
   check(count>0,"当前入选的星点强度太低，请调低门槛或增加强度。");
   progress(ctx,1,"星点柔焦");okay=true;return output;
@@ -453,9 +507,7 @@ async function applyMaskOrSplit(src,ctx,bgField,opt){
        const starryRgb=await pixels(src,box,false,src.starry.id);
        const starlessRgb=await pixels(src,box,false,src.starless.id);
        const unscreenRgb=StarSoft.unscreenTile(starryRgb,starlessRgb);
-       const im=await rgbImage(src,box,3,unscreenRgb);
-       try{await imaging.putPixels({documentID:doc.id,layerID:baseStar.id,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false})}
-       finally{im.dispose()}
+       await putRgbTileSafe(src,doc,baseStar.id,box,3,unscreenRgb);
      }
      src.starry.visible=false;
      src.starless.visible=true;
@@ -561,7 +613,7 @@ async function encodeMaskBW(src,bgField,opt,isAdj){
    const v=Math.round(255*(isAdj?(1-prot*m):m));
    raw[j]=v;raw[j+1]=v;raw[j+2]=v;
  }
- const im=await imaging.createImageDataFromBuffer(raw,{width:gw,height:gh,components:3,componentSize:8,chunky:true,colorSpace:'RGB',colorProfile:src.profile});
+ const im=await createRgbImageSafe(src,raw,{width:gw,height:gh,components:3,componentSize:8,chunky:true,colorSpace:'RGB'},true);
  try{return 'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})}finally{im.dispose()}
 }
 
@@ -627,9 +679,9 @@ function boostCopy(raw,b,box,opt){
 async function locator(src,size){
  const scale=Math.min(1,size/Math.max(src.w,src.h));
  const w=Math.max(1,Math.round(src.w*scale)),h=Math.max(1,Math.round(src.h*scale));
- const {imageData:im}=await imaging.getPixels({documentID:src.doc.id,
+ const {imageData:im}=await getPixelsSafe(src,{documentID:src.doc.id,
    sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:w,height:h},
-   colorSpace:'RGB',colorProfile:src.profile,componentSize:8,applyAlpha:true});
+   colorSpace:'RGB',componentSize:8,applyAlpha:true});
  check(im,'无法读取定位图');
  try{
    check(im.width>0&&im.height>0&&Math.abs(im.width-w)<=2&&Math.abs(im.height-h)<=2,'定位图尺寸异常，请选择局部倍率。');
@@ -652,9 +704,9 @@ async function starThumbnailTargets(src,composite){
  const depth=src.bitDepth===8?8:16;
  const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},
    targetSize:{width:Math.max(1,Math.round(src.w*scale)),height:Math.max(1,Math.round(src.h*scale))},
-   colorSpace:'RGB',colorProfile:src.profile,componentSize:depth,applyAlpha:false};
+   colorSpace:'RGB',componentSize:depth,applyAlpha:false};
  if(!composite)q.layerID=src.layer.id;
- const res=await imaging.getPixels(q),im=res&&res.imageData;
+ const res=await getPixelsSafe(src,q),im=res&&res.imageData;
  if(!im)return [];
  try{
    const {width:w,height:h,components:n}=im;
@@ -751,9 +803,7 @@ async function addBoostGroup(src,ctx,chosen,opt){
        check(total<15000||bright/total<.58,'亮底面积过大，请选中独立星点层或星组。');
        const rgb=boostCopy(raw,b,box,opt);
        const any=rgb.some(v=>v!==0);
-       const im=await rgbImage(src,box,3,rgb);
-       try{await imaging.putPixels({documentID:doc.id,layerID:stamp.id,imageData:im,targetBounds:{left:box.x,top:box.y},replace:false});if(any)wrote++}
-       finally{im.dispose()}
+       await putRgbTileSafe(src,doc,stamp.id,box,3,rgb);if(any)wrote++
      }
      check(bright/total<.58,'亮底面积过大，请选中独立星点层或星组。');
    };
@@ -832,7 +882,7 @@ async function followBoostMask(src,stars,cache,stopped=null){
  return filtered
 }
 async function jpeg(src,raw,w,h){
- const im=await imaging.createImageDataFromBuffer(raw,{width:w,height:h,components:3,componentSize:8,chunky:true,colorSpace:'RGB',colorProfile:src.profile});
+ const im=await createRgbImageSafe(src,raw,{width:w,height:h,components:3,componentSize:8,chunky:true,colorSpace:'RGB'},true);
  try{return 'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})}finally{im.dispose()}
 }
 async function encodeBoost(src,comp,star,box,items,opt,view,b=box){

@@ -942,5 +942,46 @@ assert.equal(typeof starSoftCmd, 'function');
   vm.runInNewContext('unifiedDialog=fakeAdjDialog;',api);
   await starSoftCmd();assert.equal(maskWrites.length,0);assert.match(alerts.pop(),/已有蒙版/);
   assert.ok(starReads>0,'manual dialog must try native star sampling');
-  console.log('PASS 0.7.2 · cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
+
+  // 0.7.4: Custom/embedded ICC profile names must never trigger Error -26120 in getPixels / createImageDataFromBuffer / putPixels.
+  {
+    const origGet = ps.imaging.getPixels;
+    const origCreate = ps.imaging.createImageDataFromBuffer;
+    const origPut = ps.imaging.putPixels;
+    const readPx = vm.runInNewContext('pixels', api);
+    const putTile = vm.runInNewContext('putRgbTileSafe', api);
+    const makeJpeg = vm.runInNewContext('jpeg', api);
+    const customSrc = { doc, layer: star, w, h, bitDepth: 16, profile: 'RTv4_sRGB_Embedded_Custom' };
+    try {
+      let sawProfileInGet = false;
+      ps.imaging.getPixels = async q => {
+        if (q.colorProfile && q.colorProfile !== 'sRGB IEC61966-2.1') {
+          sawProfileInGet = true;
+          throw Error('Photoshop Error. Code: -26120.');
+        }
+        return origGet(q);
+      };
+      ps.imaging.createImageDataFromBuffer = async (buf, opt) => {
+        if (opt.colorProfile === 'RTv4_sRGB_Embedded_Custom') throw Error('Photoshop Error. Code: -26120.');
+        return origCreate(buf, opt);
+      };
+      ps.imaging.putPixels = async args => {
+        if (args.imageData.colorProfile === 'RTv4_sRGB_Embedded_Custom') throw Error('Photoshop Error. Code: -26120.');
+        return origPut(args);
+      };
+      const tile = await readPx(customSrc, { x: 0, y: 0, w: 16, h: 16 }, true);
+      assert.equal(tile.length, 16 * 16 * 3);
+      assert.equal(sawProfileInGet, false, 'getPixels must omit custom colorProfile on primary native read');
+      await putTile(customSrc, doc, star.id, { x: 0, y: 0, w: 16, h: 16 }, 3, tile);
+      assert.equal(customSrc.safeProfile, '', 'putRgbTileSafe must fall back to empty native profile and cache it');
+      const previewUrl = await makeJpeg(customSrc, new Uint8Array(16 * 16 * 3), 16, 16);
+      assert.ok(previewUrl.startsWith('data:image/jpeg;base64,'));
+    } finally {
+      ps.imaging.getPixels = origGet;
+      ps.imaging.createImageDataFromBuffer = origCreate;
+      ps.imaging.putPixels = origPut;
+    }
+  }
+
+  console.log('PASS 0.7.4 · custom ICC -26120 resilience, cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });
