@@ -1,6 +1,6 @@
 # StarSoft
 
-[![Version](https://img.shields.io/badge/version-0.7.2-1473e6.svg)](plugin/manifest.json)
+[![Version](https://img.shields.io/badge/version-0.7.3-1473e6.svg)](plugin/manifest.json)
 [![Photoshop](https://img.shields.io/badge/Photoshop-25.0%2B%20(2024--2026)-31A8FF.svg)](plugin/manifest.json)
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
@@ -92,19 +92,19 @@
 
 | 文件 | 适用平台 / 场景 | 说明 |
 | :--- | :--- | :--- |
-| [`StarSoft-0.7.2-Windows.zip`](StarSoft-0.7.2-Windows.zip) | Windows（推荐） | 含一键自动安装/卸载脚本（UPIA 升级 + 本地 Plug-ins 回退备份）、`.ccx`、`.psjs` 与教程 |
-| [`StarSoft-0.7.2-macOS.zip`](StarSoft-0.7.2-macOS.zip) | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
-| [`StarSoft-0.7.2.ccx`](StarSoft-0.7.2.ccx) | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
+| [`StarSoft-0.7.3-Windows.zip`](StarSoft-0.7.3-Windows.zip) | Windows（推荐） | 含一键自动安装/卸载脚本（UPIA 升级 + 本地 Plug-ins 回退备份）、`.ccx`、`.psjs` 与教程 |
+| [`StarSoft-0.7.3-macOS.zip`](StarSoft-0.7.3-macOS.zip) | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
+| [`StarSoft-0.7.3.ccx`](StarSoft-0.7.3.ccx) | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
 | [`StarSoft.psjs`](StarSoft.psjs) | Win / macOS（免安装） | 单文件 UXP 脚本，通过 PS **文件 → 脚本 → 浏览** 直接运行 |
 
 ### Windows
-1. 下载并完整解压 `StarSoft-0.7.2-Windows.zip`。
+1. 下载并完整解压 `StarSoft-0.7.3-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别全盘 Photoshop 目录，优先通过 Adobe UPIA 原位升级并安全备份本地旧副本；无 CC 时自动回退复制到 `Plug-ins\com.xming.starsoft.local\`）。
-3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.2`。
+3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.7.3`。
 4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内 5 个文件（含 `LICENSE`）到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
-1. 下载并解压 `StarSoft-0.7.2-macOS.zip`。
+1. 下载并解压 `StarSoft-0.7.3-macOS.zip`。
 2. 将包内的 **`com.xming.starsoft.local`** 文件夹直接复制到：
    ```text
    /Applications/Adobe Photoshop 2026/Plug-ins/
@@ -120,6 +120,12 @@
 > - **已有独立星点层（推荐）**：直接放入「下方去星背景 + 上方黑底星点层」（例如 SXT 勾选 *Unscreen Stars* 或 Siril 输出的 `starmask`），按 `滤色` / `颜色减淡` 叠回即可开始。
 > - **只有「有星原图 + 去星图」**：把两张对齐放入同一文档，同时按住 `Ctrl`/`Cmd` 选中这两层打开插件，第 ① 步会自动通过 **反滤色（Unscreen）** 提取独立星点层。
 > - 请勿直接选中包含银河/地景的单张合并图层运行。
+
+> [!TIP]
+> **为什么前置星点塑型决定最终柔焦质感？**  
+> 好的柔焦效果很大程度上取决于进入第 ② / ③ 步之前的**星点塑型质量**——理想链路是：**压制碎星 → 收紧星肩 → 突出主星 → 添加自然柔焦**。  
+> 需要注意：**单纯靠曲线压暗中间调，无法几何收缩饱和亮星的轮廓与松散星肩**；如果直接带着未收缩星肩的原始星点进入第 ② 步多层滤色，松散星肩与外圈杂斑会被同步放大，整体观感偏散。  
+> **推荐做法**：先对星点层做好轮廓缩星（如 PS **滤镜 → 其它 → 最小值（保留圆度）** 或常用缩星动作，也可在进入第 ① 步生成的 `银河外星层` / `银河内星层` 上分别控制缩星力度），再配合第 ① 步银河内外分区曲线压制银河外碎星、保留银河内中亮星，最后再做第 ② 步亮星强化与第 ③ 步柔焦，成片会明显更紧致通透。
 
 ### 30 秒极简上手
 
@@ -151,9 +157,9 @@
 2. **调整银河蒙版**：
    - 点选 `通用` / `夏银拱` / `冬银拱` 预设（通用档默认不扣地平渐变，夏/冬银拱自动叠加 `20%` / `75%` 地平渐变扣除压制气辉）；
    - 拖动 **银河范围（色阶黑场）** 和 **蒙版羽化平滑**，让黑白预览中「白色覆盖银河主体、黑色为银河外暗空」；可点 **去星背景参考** 对照核对。
-3. **生成并在 PS 缩星**：
+3. **生成并在 PS 缩星塑型**：
    - 按习惯选好 **星点组混合模式**（默认 `颜色减淡`，双层反滤色默认 `滤色`），点击 **生成三层星点组**；
-   - **回到 Photoshop**：在新建的 `星点分层塑型组` 内，给 `银河外星层` 挂较狠的缩星曲线（压掉杂乱密星），给 `银河内星层` 挂轻度缩星曲线（留住银河内部中亮星）；不满意可随时用黑白画笔精修银河蒙版。
+   - **回到 Photoshop**：先视原片星肩松紧对星点轮廓做适度几何收缩（如 **滤镜 → 其它 → 最小值（保留圆度）** 或常用缩星动作，可在 `银河外星层` 用稍强力度、`银河内星层` 轻缩或略过），再分别给 `银河外星层` 挂较狠的缩星曲线（压掉杂乱碎星）、给 `银河内星层` 挂轻度缩星曲线（留住银河内部中亮星）；不满意可随时用黑白画笔精修银河蒙版。
 
 #### 第 ② 步 · 亮星层次强化（把星座骨架和主星立起来）
 
@@ -269,9 +275,9 @@ flowchart LR
 │   └── validation-*.md             # 历代 Photoshop 2026 真机验证记录
 ├── docs/                           # 实拍效果对比图与历史工程验证图
 ├── StarSoft.psjs                   # 构建产物：单文件可执行 UXP 脚本
-├── StarSoft-0.7.2.ccx              # 构建产物：Creative Cloud 安装包
-├── StarSoft-0.7.2-Windows.zip      # 构建产物：Windows 完整发行包
-├── StarSoft-0.7.2-macOS.zip        # 构建产物：macOS 完整发行包
+├── StarSoft-0.7.3.ccx              # 构建产物：Creative Cloud 安装包
+├── StarSoft-0.7.3-Windows.zip      # 构建产物：Windows 完整发行包
+├── StarSoft-0.7.3-macOS.zip        # 构建产物：macOS 完整发行包
 └── LICENSE                         # 许可证：MIT + NO CLAUDE License (MITNC-1.0)
 ```
 
@@ -301,7 +307,7 @@ node tests/compare-psf.cjs
 | 测试脚本 | 验证范围 | 外部依赖 |
 | :--- | :--- | :--- |
 | `tests/check-menu.cjs` | 产物同步、原生 8/16 位与透明星层抽样、单步回滚、三步向导交互、稀疏蒙版读回、双模型跟随蒙版、背景场复用、接缝一致性 | 无 |
-| `tests/transition.cjs` | 中亮星过渡门槛、主星保护、连续性、接缝、经典柔焦高强度亮边、双模型弱邻星保护与巨星去重 | 无 |
+| `tests/transition.cjs` | 中亮星过渡门槛、主星保护、连续性、接缝、经典柔焦高强度亮边、双模型弱邻星保护、巨星去重与饱和平顶巨星居中防裂峰 | 无 |
 | `tests/core.cjs` | 星核强化零值兼容、圆形各向同性、RGB 比例、弱信号、星肩与分块一致性 | 无 |
 | `tests/optics.cjs` | 双尺度光晕剖面、地平渐变扣除、圆斑蒙版单调性、星等分级、200% 背景补偿增益与保色单调性 | 无 |
 | `tests/psf.cjs` | PSF 星核紧凑保护、无黑沟单调性、无平顶白圈、Moffat 星翼拟合减量、弱邻星无黑洞、弥散结抑制、分块接缝 | 无 |
@@ -312,6 +318,7 @@ node tests/compare-psf.cjs
 
 ## 更新日志
 
+- **0.7.3**：修复超大饱和平顶亮星（如未缩星 0 等织女星、天狼星或行星）在局部极大值平顶偏置与星肩噪点下被拆成错位双峰导致星核拉偏的问题（引入有界连通域平顶质心预居中、大星质心阶梯与星翼伪峰抑制，保持跨块确定性且不误并紧邻双星）；完善 README 与双端教程中关于前置轮廓缩星塑型与分区曲线配合的说明。[验证记录](tests/validation-0.7.3.md)
 - **0.7.2**：第 ② 步手动试涂按原生位深与真实 Alpha 寻找主星，彻底修复透明星层被白底抢占候选位置的问题。[验证记录](tests/validation-0.7.2.md)
 - **0.7.1**：修复第 ② 步星核强化跨 `1024px` 分块接缝（误差 `33,045 → 0`）、经典柔焦弱邻星暗孔、8 位 RGB 原生读写、巨星去重网格（`pad=128 / 80px`）与裁剪缩略图坐标换算；保留自动背景浮点精度；重构 Windows 安装/卸载器支持原位安全升级与本地备份。[验证记录与接缝对比](tests/validation-0.7.1.md) · [跨块接缝图](docs/StarSoft-0.7.1-seam.png)
 - **0.7.0**：新增双模型「中亮星过渡」（跟随强化组蒙版时平滑衔接 2–4 等中亮星），前置振幅压缩彻底消除经典柔焦高强度暖星外圈亮边，加入多星重叠坐标确定性排序。[验证记录](tests/validation-0.7.0.md)（含 [PSF 对比](docs/StarSoft-0.7.0-PSF.png) / [门槛 4.0](docs/StarSoft-0.7.0-threshold.png) / [经典三场景](docs/StarSoft-0.7.0-classic.png) / [暖星亮边](docs/StarSoft-0.7.0-ring.png)）

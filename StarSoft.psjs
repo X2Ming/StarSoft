@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Copyright (c) 2026 X2Ming
-// X_ming StarSoft 0.7.2 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.7.3 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -464,12 +464,48 @@ const StarSoft = (()=>{
     return cnt?sum/cnt:0;
   }
   function fit(X,T,peak){
-    let x=X,y=T;
+    let x=X,y=T,refX=X,refY=T;
     let floor=med(x,y,28,-1,.18);
     let pre=(BY||hasField)?sampleBg(x,y,6,floor):{bg:0,ha:0};
     let minDiff=pre.bg>.15?.055:.09;
     if(peak-floor<minDiff)return;
-    for(const k of [7,11,16,20]){
+    // Flat-top saturated giant stars break S[k]===q ties at the bottom-right rim of the plateau;
+    // pre-center via bounded connected-component centroid on Y so giant cores stay concentric and single-peaked.
+    let plateau=false;
+    const si=T*w+X;
+    if(peak>=.45&&Math.max(S[si-2],S[si-2*w],S[si-2*w-2],S[si+2],S[si+2*w])>=peak-.025){
+      const hiThr=floor+.88*(peak-floor);
+      const radMax=64,side=2*radMax+1,xMin=Math.max(0,X-radMax),xMax=Math.min(w-1,X+radMax),yMin=Math.max(0,T-radMax),yMax=Math.min(h-1,T+radMax);
+      let sx=X,sy=T,bestY=Y[si];
+      if(bestY<hiThr){
+        for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+          const ny=T+dy,nx=X+dx;
+          if(nx>=xMin&&nx<=xMax&&ny>=yMin&&ny<=yMax&&Y[ny*w+nx]>bestY){bestY=Y[ny*w+nx];sx=nx;sy=ny;}
+        }
+      }
+      if(bestY>=hiThr){
+        const vis=new Uint8Array(side*side);
+        const qdx=new Int8Array(4600),qdy=new Int8Array(4600);
+        let qh=0,qt=0,sumX=0,sumY=0,cnt=0,overflow=false;
+        vis[(sy-T+radMax)*side+(sx-X+radMax)]=1;qdx[qt]=sx-X;qdy[qt++]=sy-T;
+        while(qh<qt&&!overflow){
+          const cx=X+qdx[qh],cy=T+qdy[qh++];
+          sumX+=cx;sumY+=cy;cnt++;
+          for(let d=0;d<4;d++){
+            const nx=cx+(d===0?1:d===1?-1:0),ny=cy+(d===2?1:d===3?-1:0);
+            if(nx<xMin||nx>xMax||ny<yMin||ny>yMax)continue;
+            const dx=nx-X,dy=ny-T,vi=(dy+radMax)*side+(dx+radMax);
+            if(vis[vi]||Y[ny*w+nx]<hiThr)continue;
+            if(qt>=4500){overflow=true;break;}
+            vis[vi]=1;qdx[qt]=dx;qdy[qt++]=dy;
+          }
+        }
+        if(overflow)return;
+        if(cnt>=12){x=refX=sumX/cnt;y=refY=sumY/cnt;plateau=true;}
+      }
+    }
+    const ks=plateau?[7,11,16,20,28,38]:[7,11,16,20];
+    for(const k of ks){
      let u=0,v=0,s=0;const a=Math.round(x),b=Math.round(y);
      const low=floor+.36*(peak-floor);
      for(let j=Math.max(0,b-k);j<=Math.min(h-1,b+k);j++)for(let i=Math.max(0,a-k);i<=Math.min(w-1,a+k);i++){
@@ -482,7 +518,7 @@ const StarSoft = (()=>{
      x=u/s;y=v/s;
      if(k>=7&&med(x,y,k*.69)<floor+.31*(peak-floor))break;
     }
-    if(Math.hypot(x-X,y-T)>18||Math.min(x,y,w-1-x,h-1-y)<3)return;
+    if(Math.hypot(x-refX,y-refY)>18||Math.min(x,y,w-1-x,h-1-y)<3)return;
     floor=med(x,y,42,-1,.18);
     let center=med(x,y,1),p=center-floor;
     let est=(BY||hasField)?sampleBg(x,y,6,floor):{bg:0,ha:0};
@@ -498,6 +534,11 @@ const StarSoft = (()=>{
     if(r<1.65||r>36)return;
     let inner=samples(x,y,.71*r),outer=samples(x,y,1.65*r);
     if(inner.length<17||outer.length<15||inner[Math.floor(inner.length*.2)]<floor+.32*p||outer[Math.floor(.56*outer.length)]>floor+.54*p)return;
+    // Reject off-center giant wing/shoulder ghosts (r>=6) whose fitted disk hits a >=45-deg wedge brighter than their core peak.
+    if(r>=6){
+      const corePeak=Math.max(center,Y[Math.round(y)*w+Math.round(x)]);
+      if(qAt(inner,.88)>corePeak+.06*p||qAt(outer,.88)>corePeak+.08*p)return;
+    }
     const bgInfo=(BY||hasField)?sampleBg(x,y,r,floor):{bg:0,ha:0};
     const bg=bgInfo.bg,ha=bgInfo.ha;
     const crowd=sampleCrowd(x,y,r,floor);
@@ -845,7 +886,7 @@ const StarSoft = (()=>{
 })();
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.7.2';
+const VERSION='0.7.3';
 function check(test,msg){if(!test)throw new Error(msg)}
 const BLENDS={screen:['SCREEN','screen','滤色'],dodge:['COLORDODGE','colorDodge','颜色减淡'],linearDodge:['LINEARDODGE','linearDodge','线性减淡(添加)'],lighten:['LIGHTEN','lighten','变亮'],lighterColor:['LIGHTERCOLOR','lighterColor','浅色']};
 const BLEND_ORDER=['screen','dodge','linearDodge','lighten','lighterColor'];
