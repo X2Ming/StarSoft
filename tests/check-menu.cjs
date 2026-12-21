@@ -1037,7 +1037,12 @@ assert.equal(typeof starSoftCmd, 'function');
         await wait();
         assert.equal(nodes.pane3.style.display,'flex','boostGroup defaults to Step 3');
         assert.equal(nodes.followBox.style.display,'block','followMask visible even in Classic model');
+        assert.equal(nodes.fullScan.checked,false,'fullScan defaults OFF with boostGroup');
+        assert.equal(nodes.followMask.checked,true,'followMask defaults ON with boostGroup fast mode');
+        assert.equal(nodes.transitionBox.style.display,'block');
+        nodes.followMask.checked=false;nodes.followMask.change();await wait();
         assert.equal(nodes.transitionBox.style.display,'none');
+        assert.equal(nodes.fullScan.checked,true,'unchecking followMask enables fullScan');
         nodes.followMask.checked=true;nodes.followMask.change();await wait();
         assert.equal(nodes.transitionBox.style.display,'block');
         assert.equal(Number(nodes.transition.value),50);
@@ -1144,5 +1149,151 @@ assert.equal(typeof starSoftCmd, 'function');
     }
   }
 
-  console.log('PASS '+manifest.version+' · composite bg preservation, dab-mask chain resilience, clipped-group select, CSS-smooth zoom, 4-point star icons, mask export, hold-to-compare, custom ICC -26120 resilience, cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask', at(254),at(1010),at(1038));
+  // 0.7.9: Step-3 mask-guided fast scan (fullScan OFF by default), incremental full-scan toggle, pure-black mask instant skip,
+  // atomic scannedKeys rollback on failure, and live in-dialog progress bar updates!
+  {
+    const origBatch = ps.action.batchPlay;
+    const origGetMask = ps.imaging.getLayerMask;
+    const origGetPx = ps.imaging.getPixels;
+    const origScanFn = E.scan;
+    try {
+      ps.action.batchPlay = async () => [{ hasUserMask: true }];
+      // Paint ONLY tile 0 (star at x=240, y=160); tile 1 (star at x=1024, y=160) is completely black on mask!
+      let maskMode = 'tile0';
+      ps.imaging.getLayerMask = async q => {
+        const { left, top, width, height } = q.sourceBounds;
+        if (maskMode === 'empty') return { imageData: null };
+        // Tile 1 starts at x=1024 (probed from 1023); painted dab covers x in [210..270] strictly inside tile 0!
+        if (left >= 512) return { imageData: null };
+        const buf = new Uint16Array(width * height);
+        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+          if (Math.hypot(left + x - 240, top + y - 160) <= 30) buf[y * width + x] = 65535;
+        }
+        return { sourceBounds: q.sourceBounds, imageData: { width, height, components: 1, componentSize: 16, getData: async () => buf, dispose() {} } };
+      };
+      const scannedBoxes = [];
+      E.scan = (rgb, bw, bh, bx, by, box, ...rest) => {
+        scannedBoxes.push(box.x + ',' + box.y);
+        return origScanFn(rgb, bw, bh, bx, by, box, ...rest);
+      };
+      doc.layers = [boostGrp, grp1, starlessLayer];
+      boostGrp.visible = true; grp1.visible = true; starlessLayer.visible = true;
+      doc.activeLayers = [boostGrp];
+      const progSeen = [];
+      api.fastScanDialog = async (src, data) => {
+        const nodes = {}, wait = () => new Promise(r => setTimeout(r, 20));
+        api.document = { body: { appendChild() {} }, createElement: () => ({
+          set innerHTML(html) {
+            for (const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)) {
+              const id = tag.match(/ id="([^"]+)"/)[1];
+              const m = tag.match(/ value="([^"]+)"/);
+              nodes[id] = {
+                id, style: {}, textContent: '', value: m ? m[1] : '', checked: /\bchecked\b/.test(tag), disabled: false,
+                addEventListener(ev, fn) { this[ev] = fn; },
+                querySelectorAll() { return []; },
+                getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; }
+              };
+            }
+          },
+          querySelector: sel => nodes[sel.slice(1)],
+          remove() {},
+          close() { this.done(); },
+          async uxpShowModal() {
+            const p = new Promise(r => { this.done = r; });
+            const origOnProg = data.onProgress;
+            data.onProgress = ev => { if (ev) progSeen.push(ev.value); if (origOnProg) origOnProg(ev); };
+            await wait(); await wait();
+            // Default open with boostGroup: fullScan is OFF, followMask is ON, tile 1 was SKIPPED!
+            assert.equal(nodes.fullScan.checked, false, 'fullScan must default OFF when boostGroup exists');
+            assert.equal(nodes.followMask.checked, true, 'followMask must default ON when fullScan is OFF');
+            assert.equal(data.maskedLoaded, true);
+            assert.equal(data.loaded, false, 'full scan must NOT run until user enables fullScan');
+            assert.equal(data.skippedTiles, 1, 'black tile 1 must be skipped');
+            assert.deepEqual(scannedBoxes, ['0,0'], 'only tile 0 containing painted mask should be scanned');
+            assert.ok(progSeen.length > 0, 'progress bar must receive progress callbacks');
+            assert.equal(nodes.progWrap.style.display, 'none', 'progress bar hides after scan completes');
+            assert.match(nodes.n.textContent, /仅蒙版白区/);
+            // Now user manually turns ON fullScan -> ONLY remaining tile 1 is scanned incrementally!
+            nodes.fullScan.checked = true;
+            nodes.fullScan.change();
+            await wait(); await wait();
+            assert.equal(data.loaded, true, 'full scan completes after toggling fullScan ON');
+            assert.deepEqual(scannedBoxes, ['0,0', '1024,0'], 'tile 0 must NOT be re-scanned; only tile 1 scanned incrementally');
+            assert.equal(nodes.progWrap.style.display, 'none');
+            nodes.cancel.click();
+            await p;
+          }
+        }) };
+        return realDialog(src, data);
+      };
+      vm.runInNewContext('unifiedDialog=fastScanDialog;', api);
+      await starSoftCmd();
+      assert.deepEqual(alerts, []);
+
+      // Test pure black mask -> 0 star tiles scanned!
+      maskMode = 'empty';
+      scannedBoxes.length = 0;
+      api.emptyMaskDialog = async (src, data) => {
+        const nodes = {}, wait = () => new Promise(r => setTimeout(r, 20));
+        api.document = { body: { appendChild() {} }, createElement: () => ({
+          set innerHTML(html) {
+            for (const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)) {
+              const id = tag.match(/ id="([^"]+)"/)[1];
+              const m = tag.match(/ value="([^"]+)"/);
+              nodes[id] = {
+                id, style: {}, textContent: '', value: m ? m[1] : '', checked: /\bchecked\b/.test(tag), disabled: false,
+                addEventListener(ev, fn) { this[ev] = fn; },
+                querySelectorAll() { return []; },
+                getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; }
+              };
+            }
+          },
+          querySelector: sel => nodes[sel.slice(1)],
+          remove() {},
+          close() { this.done(); },
+          async uxpShowModal() {
+            const p = new Promise(r => { this.done = r; });
+            await wait(); await wait();
+            assert.equal(data.maskedEmpty, true);
+            assert.deepEqual(scannedBoxes, [], 'pure black mask must scan 0 star tiles');
+            assert.equal(nodes.apply.disabled, true);
+            assert.match(nodes.status.textContent, /全黑/);
+            // Unchecking followMask auto-enables fullScan and scans full image!
+            nodes.followMask.checked = false;
+            nodes.followMask.change();
+            await wait(); await wait();
+            assert.equal(nodes.fullScan.checked, true);
+            assert.equal(data.loaded, true);
+            assert.deepEqual(scannedBoxes, ['0,0', '1024,0']);
+            assert.equal(nodes.apply.disabled, false);
+            nodes.cancel.click();
+            await p;
+          }
+        }) };
+        return realDialog(src, data);
+      };
+      vm.runInNewContext('unifiedDialog=emptyMaskDialog;', api);
+      await starSoftCmd();
+      assert.deepEqual(alerts, []);
+
+      // Atomic scannedKeys check: if tile 1 throws mid-scan, caller's scannedKeys set must NOT be polluted!
+      const analyzeFn = vm.runInNewContext('analyzeAll', api);
+      const ctxSrc = vm.runInNewContext('detectContext()', api);
+      const callerKeys = new Set();
+      let calls = 0;
+      ps.imaging.getPixels = async q => {
+        if (!q.targetSize && q.sourceBounds && q.sourceBounds.left >= 800 && ++calls > 1) throw Error('mid-scan fault');
+        return origGetPx(q);
+      };
+      await assert.rejects(analyzeFn(ctxSrc, ctx, false, null, { maskedOnly: false, prevAll: [], scannedKeys: callerKeys }), /mid-scan fault/);
+      assert.equal(callerKeys.size, 0, 'failed scan must not pollute caller scannedKeys');
+    } finally {
+      ps.action.batchPlay = origBatch;
+      ps.imaging.getLayerMask = origGetMask;
+      ps.imaging.getPixels = origGetPx;
+      E.scan = origScanFn;
+    }
+  }
+
+  console.log('PASS '+manifest.version+' · step3 mask-skip fast scan, fullScan switch, progress bar, atomic keys, composite bg preservation, dab-mask chain resilience, clipped-group select, CSS-smooth zoom, 4-point star icons', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

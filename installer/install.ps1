@@ -2,6 +2,10 @@
 . (Join-Path $PSScriptRoot 'common.ps1')
 $installed = $false
 if ($upia -and (Test-Path -LiteralPath $ccxPath)) {
+  $listOut = & $upia /list all
+  if ($LASTEXITCODE -eq 0 -and ($listOut | Where-Object { $_ -match '(^|\s)StarSoft(\s|$)|com\.xming\.starsoft\.local' -and $_ -match [regex]::Escape($version) })) {
+    & $upia /remove $pluginName | Out-Null
+  }
   & $upia /install $ccxPath
   $installed = $LASTEXITCODE -eq 0
   if (!$installed -and (Test-StarSoftRegistration)) { throw '升级失败，保留已注册的插件。请在 Creative Cloud 中检查版本。' }
