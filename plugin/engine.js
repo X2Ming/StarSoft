@@ -204,16 +204,11 @@ const StarSoft = (()=>{
    return out;
  }
 
- // Unscreen extraction for stretched RGB images: S = max(0, O - B) / max(eps, 1 - B)
- function unscreenTile(starry,starless){
-   if(starry.length!==starless.length)throw Error("有星图与去星图像素尺寸不符");
-   const out=new Uint16Array(starry.length);
-   for(let i=0;i<starry.length;i++){
-     const o=starry[i]/65535,b=starless[i]/65535;
-     if(o<=b)continue;
-     const s=Math.min(1,(o-b)/Math.max(.04,1-b));
-     out[i]=Math.round(65535*s);
-   }
+ // Photoshop Difference, per RGB channel. Keep the full 16-bit range.
+ function differenceTile(a,b){
+   if(a.length!==b.length)throw Error("有星图与去星图像素尺寸不符");
+   const out=new Uint16Array(a.length);
+   for(let i=0;i<a.length;i++)out[i]=Math.abs(a[i]-b[i]);
    return out;
  }
 
@@ -879,7 +874,7 @@ const StarSoft = (()=>{
  }
  return {
    protectRGB,boostPixels,corePad,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
-   levelsWeight,buildMaskGrid,renderMaskTile,unscreenTile,
+   levelsWeight,buildMaskGrid,renderMaskTile,differenceTile,
    resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };

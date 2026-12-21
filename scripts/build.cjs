@@ -21,7 +21,7 @@ if (mainStart < 0 || mainEnd < 0) {
   throw new Error('Could not locate main.js boundaries for StarSoft.psjs generation');
 }
 const hostBody = mainRaw.slice(mainStart, mainEnd).trimEnd();
-const standaloneEntry = 'try{await starMain(require("uxp").script.executionContext)}catch(err){if(err.number!==9&&err.message!=="已取消")await app.showAlert("StarSoft · "+err.message)}\n';
+const standaloneEntry = 'try{await starMain(require("uxp").script.executionContext)}catch(err){await reportStarError(err)}\n';
 const standalone = engineBody + '\n' + hostBody + '\n\n' + standaloneEntry;
 if(!hostBody.includes("const VERSION='"+version+"'"))throw Error('Manifest and host version differ');
 new (Object.getPrototypeOf(async function(){}).constructor)(standalone);
@@ -103,7 +103,12 @@ function makeZip(entries) {
 
 // 3. Build StarSoft-<version>.ccx (include LICENSE per MITNC-1.0 Section 1 flow-down)
 const licenseBuf = fs.readFileSync(path.join(root, 'LICENSE'));
-const pluginFiles = ['manifest.json', 'index.html', 'main.js', 'engine.js'];
+const basePluginFiles = ['manifest.json', 'index.html', 'main.js', 'engine.js'];
+const iconDir = path.join(pluginDir, 'icons');
+const iconFiles = fs.existsSync(iconDir)
+  ? fs.readdirSync(iconDir).filter(f => /\.(png|svg)$/i.test(f)).sort().map(f => 'icons/' + f)
+  : [];
+const pluginFiles = [...basePluginFiles, ...iconFiles];
 const ccxEntries = [
   ...pluginFiles.map(name => ({
     name,

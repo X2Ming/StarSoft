@@ -20,6 +20,10 @@ foreach ($dir in $psDirs) {
         if ($name -eq 'LICENSE') { $file = Join-Path $pkgRoot $name }
         Copy-Item -LiteralPath $file -Destination $stage
       }
+      $iconsSrc = Join-Path $pluginSrc 'icons'
+      if (Test-Path -LiteralPath $iconsSrc -PathType Container) {
+        Copy-Item -LiteralPath $iconsSrc -Destination $stage -Recurse -Force
+      }
       $target = Join-Path $folder $pluginId
       $backup = Save-StarSoftLocal $dir
       try { [IO.Directory]::Move($stage,$target) }

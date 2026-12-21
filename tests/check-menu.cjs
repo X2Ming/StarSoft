@@ -18,7 +18,7 @@ for (const code of [main, standalone]) {
   assert.ok(!/PASS 16|closeWithoutSaving|halo err|createDocument/.test(code));
 }
 assert.ok(!fs.existsSync(path.join(root, 'plugin/host.js')), 'stale plugin/host.js should not exist');
-assert.equal(manifest.entrypoints.length, 1, 'manifest should expose unified starSoft panel command');
+assert.deepEqual(manifest.entrypoints.map(e=>[e.type,e.id]),[['command','starSoft'],['panel','starSoftLauncher']]);
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 new AsyncFunction(standalone);
 if (fs.existsSync(path.join(root, 'test'))) {
@@ -151,25 +151,13 @@ if (fs.existsSync(path.join(root, 'test'))) {
   assert.equal(cOut.eff, 0);
 }
 
-// 2f. RC-Astro Unscreen mathematical exactness + negative StarNet residual elimination
+// 2f. Photoshop Difference is unsigned per channel and independent of layer order.
 {
-  const starry = new Uint16Array([
-    Math.round(0.95 * 65535), Math.round(0.80 * 65535), Math.round(0.60 * 65535), // bright star over bright core
-    100, 100, 100                                                                 // negative StarNet residual (starry < starless)
-  ]);
-  const starless = new Uint16Array([
-    Math.round(0.50 * 65535), Math.round(0.50 * 65535), Math.round(0.50 * 65535),
-    104, 104, 104
-  ]);
-  const stars = E.unscreenTile(starry, starless);
-  // Negative residual becomes strictly 0
-  assert.equal(stars[3], 0); assert.equal(stars[4], 0); assert.equal(stars[5], 0);
-  // Screen(starless, unscreen(starry, starless)) reconstructs starry within ±1 in 16-bit!
-  for (let c = 0; c < 3; c++) {
-    const b = starless[c] / 65535, s = stars[c] / 65535;
-    const recon = Math.round(65535 * (1 - (1 - b) * (1 - s)));
-    assert.ok(Math.abs(recon - starry[c]) <= 1, `Unscreen+Screen roundtrip error too high: ${recon} vs ${starry[c]}`);
-  }
+  const a = new Uint16Array([65535, 41000, 40000, 100, 0, 30000]);
+  const b = new Uint16Array([0, 32000, 48000, 104, 65535, 30000]);
+  for (const d of [E.differenceTile(a, b), E.differenceTile(b, a)])
+    assert.deepEqual([...d], [65535, 9000, 8000, 4, 65535, 0]);
+  assert.throws(() => E.differenceTile(a, b.subarray(0, 3)), /尺寸/);
 }
 
 // 2g. Crowded Milky Way neighbors vs True circular warm halo (ext symmetry) + Screen overlap + Clipped reliability
@@ -277,7 +265,7 @@ if (fs.existsSync(path.join(root, 'test'))) {
 }
 
 // --- 3. Mock Photoshop UXP Host tests for BOTH commands (starSoft & splitMilkyWay) ---
-let hooks, alerts = [], changes = [], maskWrites = [], docs = [], accept = true, crash = false, nextId = 20;
+let previewSerial=0,hooks, alerts = [], changes = [], maskWrites = [], docs = [], accept = true, crash = false, nextId = 20;
 const profile = 'sRGB IEC61966-2.1', w = 1200, h = 320;
 const base = new Uint16Array(w * h * 3), sourcePixel = new Uint16Array(w * h * 3), starlessPixel = new Uint16Array(w * h * 3);
 const layerBuffers = new Map();
@@ -360,7 +348,7 @@ const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   constants: {
     BitsPerChannelType: { SIXTEEN: 16, EIGHT: 8 },
     DocumentMode: { RGB: 'RGB' },
-    LayerKind: { NORMAL: 'RGB', GROUP: 'Group' },
+    LayerKind: { NORMAL: 'RGB', GROUP: 'Group', SMARTOBJECT: 'SmartObject' },
     BlendMode: { NORMAL: 'Normal', SCREEN: 'Screen', COLORDODGE: 'ColorDodge', LINEARDODGE: 'LinearDodge', LIGHTEN: 'Lighten', LIGHTERCOLOR: 'LighterColor', PASSTHROUGH: 'passThrough' },
     ElementPlacement: { PLACEBEFORE: 'placeBefore' }
   },
@@ -390,7 +378,7 @@ const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
       return { sourceBounds: q.sourceBounds, imageData: { width, height, components: 1, getData: async () => a, dispose() {} } };
     },
     createImageDataFromBuffer: async (buf, opt) => ({ buf, ...opt, dispose() {} }),
-    encodeImageData: async () => 'preview',
+    encodeImageData: async () => 'preview'+(++previewSerial),
     putPixels: async args => { if (crash) throw new Error('模拟写入失败'); changes.push(args); },
     putLayerMask: async args => { maskWrites.push(args); }
   }
@@ -414,6 +402,18 @@ assert.equal(typeof starSoftCmd, 'function');
 
 (async () => {
   // Host boundary: native depth, cropped RGBA and pyramid coordinates.
+  // Both launches return to the host before opening. A second tap is ignored until completion.
+  let launch, pending=[],runs=0;
+  const panel={querySelector:()=>launch?{}:null};
+  Object.defineProperty(panel,'innerHTML',{set(){panel.querySelector=()=>({addEventListener:(key,fn)=>{launch=fn}})}});
+  hooks.panels.starSoftLauncher.create(panel);
+  hooks.panels.starSoftLauncher.show(panel);
+  const modal=ps.core.executeAsModal;
+  ps.core.executeAsModal=async()=>{runs++};
+  api.setTimeout=fn=>pending.push(fn);
+  assert.equal(starSoftCmd(),undefined);launch();assert.equal(pending.length,1);
+  await pending.shift()();launch();await pending.shift()();assert.equal(runs,2);
+  delete api.setTimeout;ps.core.executeAsModal=modal;
   const savedGet=ps.imaging.getPixels;
   const readPixels=vm.runInNewContext('pixels',api);
   const point=vm.runInNewContext('samplePoint',api);
@@ -632,27 +632,47 @@ assert.equal(typeof starSoftCmd, 'function');
   assert.equal(grp1.blendMode, 'ColorDodge', 'Star Group blendMode restored cleanly');
   assert.equal(starlessLayer.visible, true, 'background restored cleanly');
 
-  // --- Test Unified Panel 2-layer Unscreen mode (starry + starless -> 3-layer Screen group) ---
-  const starryLayer = makeLayer(15, '有星原图');
+  // Two aligned source images. Either image may be the locked Background.
+  const starryLayer = makeLayer(15, '背景');
   layerBuffers.set(15, base);
-  starlessLayer.visible = true;
-  doc.layers = [starryLayer, starlessLayer];
-  doc.activeLayers = [starryLayer, starlessLayer];
-  maskWrites = []; changes = [];
-  api.fakeUnscreenDialog = async (src, data) => {
-    await data.load();
-    assert.equal(src.splitMode, 'unscreen');
+  api.fakePairDialog = async (src, data) => {
+    await data.load(true);
+    assert.equal(src.splitMode, 'difference');
+    assert.equal(src.starless.id, starlessLayer.id);
+    assert.equal(src.topAnchor.id, doc.layers[0].id);
     assert.equal(src.canSoft, false);
-    return { action: 'mask', opt: Object.assign({}, E.resolvePreset('summer', data.bgField), { blendMode: 'screen', maskAction: 'unscreen' }) };
+    return { action: 'mask', opt: { ...E.resolvePreset('summer', data.bgField), blendMode: 'dodge', maskAction: 'difference' } };
   };
-  vm.runInNewContext('unifiedDialog=fakeUnscreenDialog;', api);
-  await starSoftCmd();
-  assert.deepEqual(alerts, []);
-  assert.equal(starryLayer.visible, false);
-  assert.equal(starlessLayer.visible, true);
-  assert.equal(doc.layers[0].kind, 'Group');
-  assert.equal(doc.layers[0].layers.length, 3, 'Unscreen group also contains all 3 star layers');
-  assert.equal(doc.layers[0].blendMode, 'Screen');
+  vm.runInNewContext('unifiedDialog=fakePairDialog;', api);
+  for (const reversed of [false,true]) {
+    starryLayer.visible = starlessLayer.visible = true;
+    doc.layers = reversed ? [starlessLayer, starryLayer] : [starryLayer, starlessLayer];
+    doc.activeLayers = [starryLayer,starlessLayer];
+    maskWrites = []; changes = [];
+    await starSoftCmd();
+    assert.deepEqual(alerts, []);
+    assert.equal(starryLayer.visible, false);
+    assert.equal(starlessLayer.visible, true);
+    const g = doc.layers[0];
+    assert.equal(g.kind, 'Group');
+    assert.equal(g.layers.length, 3);
+    assert.equal(g.blendMode, 'ColorDodge');
+    assert.deepEqual(Array.from(g.layers, l => l.visible), [true,true,false]);
+    assert.equal(changes.length,2);
+    assert.equal(maskWrites.length,2);
+    assert.equal(maskWrites[0].layerID,g.layers[0].id);
+    let max = 0;
+    for (const c of changes) {
+      assert.equal(c.layerID,g.layers[2].id);
+      const {width,buf} = c.imageData;
+      for(let i=0;i<buf.length;i++){
+        const j=(Math.floor(i/(width*3))*w+c.targetBounds.left)*3+i%(width*3);
+        assert.equal(buf[i],Math.abs(base[j]-starlessPixel[j]));
+        max=Math.max(max,buf[i]);
+      }
+    }
+    assert.ok(max>10000);
+  }
 
   // --- Test Adjust-layer protection mask (缩星曲线 -> direct inverted 16-bit Milky Way protection mask) ---
   star.visible = true;
@@ -700,6 +720,36 @@ assert.equal(typeof starSoftCmd, 'function');
   doc.activeLayers = [grp1];
   grp1.visible = true; starlessLayer.visible = true;
   maskWrites = []; changes = [];
+  // 0.7.9: Preserve ALL visible background layers, Curves/Hue-Sat adjustments, and Nik Smart Objects via composite reads!
+  const nik=makeLayer(801,'Nik 9 Color Efex',{kind:'SmartObject',blendMode:'Normal'}),hidden=makeLayer(802,'图层 1',{visible:false});
+  const tone=makeLayer(803,'曲线 3',{kind:'Curves'});
+  const oldHaloVis=makeLayer(804,'星点柔焦 · #999 · 5 颗',{visible:true,blendMode:'Screen'});
+  doc.layers=[oldHaloVis,grp1,hidden,tone,nik,starlessLayer];
+  const pick=vm.runInNewContext('detectContext',api);
+  const scoped=vm.runInNewContext('withPreviewStack',api);
+  const bgRead=vm.runInNewContext('readGroupBackground',api);
+  const first=pick();assert.equal(first.previewBg.id,nik.id);
+  // Composite read (bgId === null) hides StarSoft stars & visible halo, keeping background Curves + Nik + starless visible!
+  assert.equal(await bgRead(first,async id=>{
+    assert.ok(!grp1.visible&&!oldHaloVis.visible&&tone.visible&&nik.visible&&starlessLayer.visible&&!hidden.visible);
+    return id;
+  }),null);
+  assert.ok(grp1.visible&&oldHaloVis.visible&&tone.visible&&nik.visible&&starlessLayer.visible&&!hidden.visible);
+  // Preview stack keeps user background Curves + Nik + starless intact, hiding only visible halo / step-2 boost!
+  await assert.rejects(scoped(first,2,async()=>{
+    assert.ok(grp1.visible&&!oldHaloVis.visible&&tone.visible&&nik.visible&&starlessLayer.visible&&!hidden.visible);
+    throw Error('cancel preview');
+  }),/cancel preview/);
+  assert.ok(oldHaloVis.visible&&tone.visible&&starlessLayer.visible&&!hidden.visible);
+  // Normal-blend background layer reopens unique Star Group; Screen-blend star layer is NEVER hijacked!
+  doc.layers=[grp1,hidden,tone,nik,starlessLayer];
+  doc.activeLayers=[nik];assert.equal(pick().starGroup.id,grp1.id);
+  const screenStar=makeLayer(805,'另一星层',{visible:true,blendMode:'Screen'});
+  doc.layers=[grp1,screenStar,starlessLayer];
+  doc.activeLayers=[screenStar];assert.equal(pick().starGroup,null);assert.equal(pick().layer.id,screenStar.id);
+  doc.layers=[grp1,hidden,tone,nik,starlessLayer];
+  doc.activeLayers=[grp1];nik.visible=false;assert.equal(pick().previewBg.id,starlessLayer.id);
+  doc.layers=[grp1,starlessLayer];
   api.fakeBoostDialog = async (src, data) => {
     await data.load();
     assert.equal(src.starGroup.id, grp1.id);
@@ -744,6 +794,56 @@ assert.equal(typeof starSoftCmd, 'function');
   assert.equal(doc.layers[2].id, grp1.id);
   assert.equal(starlessLayer.visible, true);
 
+  // Regeneration after deleting a halo can leave the boost mask selected.
+  // A hidden Hue/Saturation clipping layer is still part of the star stack.
+  const hue=makeLayer(814,'色相/饱和度 1',{isClippingMask:true,visible:false,kind:'HueSaturation'});
+  const curve=makeLayer(815,'曲线',{isClippingMask:true,visible:true,kind:'Curves'});
+  for(const selection of [boostGrp,grp1]){
+    doc.layers=[boostGrp,hue,curve,grp1,starlessLayer];
+    doc.activeLayers=[selection];
+    const ctx3=pick();
+    assert.deepEqual(Array.from(ctx3.clipped,l=>l.id),[curve.id,hue.id]);
+    assert.equal(ctx3.boostGroup.id,boostGrp.id);
+    assert.equal(ctx3.topAnchor.id,boostGrp.id);
+    await scoped(ctx3,3,async()=>assert.ok(curve.visible&&!hue.visible&&boostGrp.visible));
+    await starSoftCmd();
+    assert.deepEqual(alerts,[]);
+    assert.ok(doc.layers[0].name.startsWith('星点柔焦'));
+    assert.deepEqual(doc.layers.slice(1).map(l=>l.id),[boostGrp.id,hue.id,curve.id,grp1.id,starlessLayer.id]);
+    assert.ok(!hue.visible&&hue.isClippingMask&&curve.visible&&curve.isClippingMask);
+  }
+  // 0.7.9: Standalone 「圆斑蒙版」 group between boostGroup & starGroup must NOT break chain,
+  // and selecting a clipped adjustment layer on starGroup must recognize starGroup cleanly!
+  const dabHelper={id:816,name:'圆斑蒙版 · 12 颗',kind:'Group',visible:true,layers:[]};
+  for(const selection of [boostGrp,grp1,curve]){
+    doc.layers=[boostGrp,dabHelper,hue,curve,grp1,starlessLayer];
+    doc.activeLayers=[selection];
+    const ctx3=pick();
+    assert.equal(ctx3.starGroup.id,grp1.id);
+    assert.equal(ctx3.boostGroup.id,boostGrp.id);
+    assert.equal(ctx3.topAnchor.id,boostGrp.id);
+    assert.deepEqual(Array.from(ctx3.clipped,l=>l.id),[curve.id,hue.id]);
+  }
+  // Verify 4-pointed star sidebar & plugin icon assets declared in manifest.json exist and are valid PNGs
+  const manifestObj=JSON.parse(fs.readFileSync(path.join(root,'plugin','manifest.json'),'utf8'));
+  const panelEntry=manifestObj.entrypoints.find(e=>e.id==='starSoftLauncher');
+  assert.ok(panelEntry&&Array.isArray(panelEntry.icons)&&panelEntry.icons.length===2,'sidebar launcher panel has dark+light icons');
+  for(const ic of [...(manifestObj.icons||[]),...panelEntry.icons]){
+    const base=ic.path.replace(/\.png$/,'');
+    for(const suffix of ['','@1x','@2x']){
+      const fp=path.join(root,'plugin',base+suffix+'.png');
+      assert.ok(fs.existsSync(fp),'missing icon asset '+fp);
+      const buf=fs.readFileSync(fp);
+      assert.equal(buf.readUInt32BE(0),0x89504e47,'valid PNG signature for '+fp);
+    }
+  }
+  doc.layers=[hue,curve,grp1,starlessLayer];doc.activeLayers=[grp1];
+  assert.equal(pick().topAnchor.id,hue.id);
+  const format=vm.runInNewContext('errorText',api);
+  assert.match(format({result:-26120}),/-26120/);
+  assert.equal(format('定位异常'),'定位异常');
+  assert.doesNotMatch(format(undefined),/undefined/);
+
   // Re-running Step ② hides old boost group non-destructively and stacks new one on top
   doc.layers = [boostGrp, grp1, starlessLayer];
   doc.activeLayers = [boostGrp];
@@ -774,7 +874,8 @@ assert.equal(typeof starSoftCmd, 'function');
           nodes[id]={style:{},checked:tag.includes(' checked'),value:(tag.match(/ value="([^"]+)"/)||[])[1],addEventListener(k,f){this[k]=f}};
         }
       },querySelector:q=>nodes[q.slice(1)],remove(){},close(){},
-      async uxpShowModal(){
+      async uxpShowModal(opts){
+        assert.equal(opts.resize,'both');
         await wait();
         assert.equal(scans,0);assert.ok(!nodes.apply.disabled,nodes.status.textContent);
         assert.ok(nodes.bpv.src);
@@ -782,17 +883,27 @@ assert.equal(typeof starSoftCmd, 'function');
         assert.match(nodes.corelabel.textContent,/65/);
         nodes.z2x4.click();await wait();
         assert.equal(nodes.z2x4.variant,'accent');
-        nodes.hold2.pointerdown();await wait();
-        assert.equal(nodes.v2_before.variant,'accent');
+        const after=nodes.bpv.src;
+        assert.equal(nodes.v2_before,undefined);assert.equal(nodes.v2_fx,undefined);
+        assert.equal(nodes.dabGroup.style.display,'none');
+        nodes.hold2.pointerdown();
+        assert.notEqual(nodes.bpv.src,after);
         nodes.hold2.pointerup();await wait();
-        assert.equal(nodes.v2_fx.variant,'accent');
+        assert.equal(nodes.bpv.src,after);
+        nodes.hold2.pointerdown();nodes.hold2.pointercancel();
+        assert.equal(nodes.bpv.src,after);
         nodes.map2.click();await wait();
         assert.match(nodes.binfo1.textContent,/定位/);
         const img=nodes.bpv;
         img.getBoundingClientRect=()=>({left:0,top:0,width:img.width,height:img.height});
         img.pointerdown({clientX:72,clientY:48});img.pointerup({clientX:72,clientY:48});await wait();
         assert.match(nodes.binfo1.textContent,/试涂中心/);
-        img.pointerdown({clientX:164,clientY:140});img.pointerup({clientX:124,clientY:160});await wait();
+        img.pointerdown({clientX:110,clientY:80});img.pointermove({clientX:-35,clientY:80});img.pointerup({clientX:-35,clientY:80});await wait();
+        assert.equal(nodes.scale2.textContent,'800%');
+        img.pointerdown({clientX:110,clientY:80});img.pointerup({clientX:255,clientY:80});await wait();
+        assert.equal(nodes.scale2.textContent,'400%');
+        nodes.pan2.click();img.pointerdown({clientX:164,clientY:80});img.pointerup({clientX:124,clientY:80});await wait();
+        assert.equal(nodes.scale2.textContent,'400%');
         nodes.bnext.click();await wait();
         assert.equal(scans,0);
         assert.ok(!nodes.apply.disabled,nodes.status.textContent);
@@ -806,13 +917,17 @@ assert.equal(typeof starSoftCmd, 'function');
               assert.equal(nodes.farBox.style.display,'none');
               assert.equal(nodes.psfOptions.style.display,'block');
               assert.ok(nodes.spot.src,nodes.status.textContent);
-              for(const id of ['v3_solo','v3_off','v3_on','classic']){
+              const softAfter=nodes.spot.src;
+              nodes.hold3.pointerdown();assert.notEqual(nodes.spot.src,softAfter);
+              nodes.hold3.pointerleave();assert.equal(nodes.spot.src,softAfter);
+              for(const id of ['v3_solo','v3_solo','v3_mask','v3_mask','classic']){
                 nodes[id].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)
               }
               assert.equal(nodes.psfOptions.style.display,'none');assert.equal(scans,before);
             }
           }
-          for(const k of ['before','mask','fx']){nodes['v2_'+k].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
+          assert.equal(nodes.dabGroup.style.display,'flex');assert.equal(nodes.dabTiff.disabled,false);
+          for(const v of ['accent','secondary']){nodes.v2_mask.click();await wait();assert.equal(nodes.v2_mask.variant,v);assert.ok(!nodes.apply.disabled,nodes.status.textContent)}
           nodes.bgrade.value=75;nodes.bgrade.input();await wait();
           assert.match(nodes.bgradelabel.textContent,/75/);
           nodes.bgra.value=55;nodes.bgra.input();await wait();
@@ -832,6 +947,52 @@ assert.equal(typeof starSoftCmd, 'function');
   const mDim=maskWrites[0].imageData.buf[160*1024+240],mBri=maskWrites[1].imageData.buf[160*176+0];
   assert.equal(mBri,Math.round(.55*65535),'brightest star keeps full graded strength');
   assert.ok(mDim<mBri&&mDim>Math.round(.15*.55*65535),`dimmer star should be smoothly magnitude-graded below brightest (${mDim} vs ${mBri})`);
+  const exportItems=E.prepareBoost(E.choose(E.scan(sourcePixel,w,h,0,0,{x:0,y:0,w,h}),1.5),{strength:.65,feather:2});
+  assert.ok(exportItems.length>0);
+  const oldLayers=doc.layers.slice(),oldWrites=changes.length;maskWrites=[];
+  const maskGroup=await api.addDabMask({doc,w,h,bitDepth:16,layer:grp1},ctx,exportItems);
+  assert.equal(maskGroup.layers.length,0);
+  assert.equal(changes.length,oldWrites);
+  assert.equal(maskWrites.length,2);
+  assert.deepEqual(maskWrites[0].imageData.buf,E.renderBoostMaskTile(exportItems,{x:0,y:0,w:1024,h},16));
+  // Independent export must match PS group-mask values even across TIFF write bands.
+  const oldRequire=api.require;
+  const exportChunks=[];
+  let cancel=false;
+  api.require=id=>id==='uxp'?{storage:{formats:{binary:'binary'},localFileSystem:{
+    getFileForSaving:async name=>{
+      assert.match(name,/StarSoft-mask\.tif$/);
+      return cancel?null:{write:async(buf,options)=>{
+        assert.equal(options.format,'binary');
+        assert.equal(Boolean(options.append),exportChunks.length>0);
+        exportChunks.push(Buffer.from(buf));
+      }};
+    }
+  }}}:oldRequire(id);
+  try{
+    const items=[{x:511,y:1023,R:12,weight:.6},{x:512,y:1025,R:6,weight:1}];
+    const box={x:0,y:0,w:2048,h:1030};
+    for(const depth of [8,16]){
+      exportChunks.length=0;
+      await api.saveDabTiff({...box,doc:{name:'Sky.psd'},bitDepth:depth},ctx,items);
+      assert.equal(exportChunks.length,3);
+      const file=Buffer.concat(exportChunks),ifd=file.readUInt32LE(4),n=file.readUInt16LE(ifd);
+      const tags={};
+      for(let i=0;i<n;i++){
+        const p=ifd+2+i*12;
+        tags[file.readUInt16LE(p)]=file.readUInt32LE(p+8);
+      }
+      assert.equal(tags[256],box.w);assert.equal(tags[257],box.h);
+      assert.equal(tags[258],depth);assert.equal(tags[296],2);
+      assert.ok(tags[282]>=ifd+6+12*n);
+      assert.equal(tags[279],box.w*box.h*depth/8);
+      assert.deepEqual(file.subarray(tags[273]),Buffer.from(E.renderBoostMaskTile(items,box,depth).buffer));
+    }
+    cancel=true;exportChunks.length=0;
+    await api.saveDabTiff({...box,doc:{name:'Sky.psd'},bitDepth:16},ctx,items);
+    assert.equal(exportChunks.length,0);
+  }finally{api.require=oldRequire}
+  doc.layers=oldLayers;
   E.scan=scan;
   assert.equal(backup.visible,false);
   // Verify 0.5.3 fixes: fresh raw star layer defaults to Step 1; followMask works in Classic mode; selectBrush tolerates hardness fail; Step 1->3 reuses bgField!
@@ -983,5 +1144,5 @@ assert.equal(typeof starSoftCmd, 'function');
     }
   }
 
-  console.log('PASS 0.7.4 · custom ICC -26120 resilience, cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask, raw step-1 default, bgField reuse, selectBrush fallback, PSF no-black-hole, optical shoulders', at(254),at(1010),at(1038));
+  console.log('PASS '+manifest.version+' · composite bg preservation, dab-mask chain resilience, clipped-group select, CSS-smooth zoom, 4-point star icons, mask export, hold-to-compare, custom ICC -26120 resilience, cache stability, preview rollback, cancel/error restore, sparse mask bounds, classic+psf followMask', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });
