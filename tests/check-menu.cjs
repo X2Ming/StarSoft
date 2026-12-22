@@ -935,6 +935,7 @@ assert.equal(typeof starSoftCmd, 'function');
                 nodes[id].click();await wait();assert.ok(!nodes.apply.disabled,nodes.status.textContent)
               }
               assert.equal(nodes.psfOptions.style.display,'none');assert.equal(scans,before);
+              assert.notEqual(nodes.spot.src,softAfter,'switching PSF -> Classic must visibly update Step 3 preview');
             }
           }
           assert.equal(nodes.dabGroup.style.display,'flex');assert.equal(nodes.dabTiff.disabled,false);
@@ -1059,6 +1060,7 @@ assert.equal(typeof starSoftCmd, 'function');
         assert.equal(Number(nodes.transition.value),50);
         nodes.transition.value=75;nodes.transition.input();await wait();
         assert.match(nodes.transitionlabel.textContent,/75%/);
+        nodes.classic.click();await wait();
         nodes.apply.click();
       }
     })};
@@ -1293,11 +1295,19 @@ assert.equal(typeof starSoftCmd, 'function');
             await wait();
             assert.equal(nodes.repairHalo.checked, true, 'reset restores repairHalo ON');
             assert.equal(nodes.repairAll.checked, false, 'reset restores repairAll OFF');
-            // Verify v0.8.1 opened slider limits: amt max=1000, size max=300, bfea max=80 (default 30)
-            assert.equal(Number(nodes.bfea.value), 30, 'bfea default updated to 30 (3.0x) for silky Gaussian dab');
-            assert.ok(main.includes("sl('amt','柔焦强度　240%',0,1000,240)"), 'amt upper limit opened to 1000%');
-            assert.ok(main.includes("sl('size','扩散范围　1.25 ×',55,300,125)"), 'size upper limit opened to 3.00x');
-            assert.ok(main.includes("sl('bfea','圆斑半径',5,80,30)"), 'bfea upper limit opened to 8.0x');
+            // Verify v0.8.1 opened slider limits & updated user defaults: amt=290% (max 1000%), size=1.45x (max 3.00x), bfea=2.2x (max 8.0x)
+            assert.equal(Number(nodes.bfea.value), 22, 'bfea default set to 22 (2.2x)');
+            assert.equal(Number(nodes.blayers.value), 5, 'blayers default set to 5');
+            assert.equal(Number(nodes.core.value), 115, 'core default set to 115%');
+            assert.equal(Number(nodes.keep.value), 55, 'keep default set to 55%');
+            assert.equal(Number(nodes.bsel.value), 140, 'bsel default set to 140');
+            assert.equal(Number(nodes.bgra.value), 100, 'bgra default set to 100%');
+            assert.equal(Number(nodes.amt.value), 290, 'amt default set to 290%');
+            assert.equal(Number(nodes.size.value), 145, 'size default set to 1.45x');
+            assert.equal(Number(nodes.sel.value), 36, 'sel default set to 3.6');
+            assert.ok(main.includes("sl('amt','柔焦强度　290%',0,1000,290)"), 'amt upper limit opened to 1000%');
+            assert.ok(main.includes("sl('size','扩散范围　1.45 ×',55,300,145)"), 'size upper limit opened to 3.00x');
+            assert.ok(main.includes("sl('bfea','圆斑半径',5,80,22)"), 'bfea upper limit opened to 8.0x');
             nodes.cancel.click();
             await p;
           }
@@ -2030,7 +2040,8 @@ assert.equal(typeof starSoftCmd, 'function');
               nodes.s3BoostToggle.click();
               await wait(); await wait(); await wait();
               assert.equal(nodes.apply.disabled, false, 'Step 3 ready to apply after re-enabling boostGrp');
-              nodes.apply.click();
+              nodes.classic.click();await wait();
+        nodes.apply.click();
             });
             return realDialog(src, data);
           };
@@ -2137,6 +2148,160 @@ assert.equal(typeof starSoftCmd, 'function');
             assert.equal(reopenFromInnerCurve.starGroup.id, resDef.group.id);
             assert.equal(reopenFromInnerCurve.defaultTab, 'soft', 'Clipped curve inside starGroup should reopen directly into Step 2, not Step 1');
             assert.equal(reopenFromInnerCurve.adjustLayer, null);
+          }
+
+          // (6F) Live in-dialog Apply progress bar for Step 1, Step 2, and Step 3 + mid-Apply cancel rollback!
+          {
+            const prevRealDialog = vm.runInNewContext('unifiedDialog', api);
+            api._realDialog = realDialog;
+            vm.runInNewContext('unifiedDialog=_realDialog;', api);
+            const runTrackedDialog = async (onReady) => {
+              let seenApplyProg = [];
+              let sawProgWrap = false;
+              let sawApplyDisabled = false;
+              let sawCancelLabel = '';
+              let finalPct = 0;
+              const mkDlg = (onShow) => {
+                const nodes = {}, wait = () => new Promise(r => setTimeout(r, 25));
+                return {
+                  body: { appendChild() {} },
+                  createElement: () => ({
+                    set innerHTML(html) {
+                      for (const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)) {
+                        const id = tag.match(/ id="([^"]+)"/)[1];
+                        const m = tag.match(/ value="([^"]+)"/);
+                        nodes[id] = { id, style: {}, textContent: '', value: m ? m[1] : '', checked: /\bchecked\b/.test(tag), disabled: false, addEventListener(ev, fn) { this[ev] = fn; }, querySelectorAll() { return []; }, getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; } };
+                      }
+                    },
+                    querySelector: sel => nodes[sel.slice(1)],
+                    remove() {},
+                    close() { if (this.done) this.done(); },
+                    async uxpShowModal() {
+                      const p = new Promise(r => { this.done = r; });
+                      await onShow(nodes, wait);
+                      await p;
+                    }
+                  })
+                };
+              };
+              api.document = mkDlg(async (nodes, wait) => {
+                await wait(); await wait();
+                // Observe live progress bar updates while Apply runs before close() resolves p!
+                const origTxtDesc = Object.getOwnPropertyDescriptor(nodes.progTxt, 'textContent');
+                let txtVal = nodes.progTxt.textContent || '';
+                Object.defineProperty(nodes.progTxt, 'textContent', {
+                  get() { return txtVal; },
+                  set(v) {
+                    txtVal = String(v);
+                    if (nodes.progWrap.style.display === 'flex') sawProgWrap = true;
+                    if (nodes.apply.disabled) sawApplyDisabled = true;
+                    if (nodes.cancel.textContent) sawCancelLabel = nodes.cancel.textContent;
+                    const m = txtVal.match(/(\d+)%/);
+                    if (m) {
+                      const pct = Number(m[1]);
+                      seenApplyProg.push({ pct, txt: txtVal });
+                      if (pct > finalPct) finalPct = pct;
+                    }
+                  },
+                  configurable: true
+                });
+                await onReady(nodes, wait);
+              });
+              alerts.length = 0;
+              await starSoftCmd();
+              return { seenApplyProg, sawProgWrap, sawApplyDisabled, sawCancelLabel, finalPct };
+            };
+
+            try {
+              // Step 1 Apply live progress bar
+              const rawSt1 = makeLayer(955, '原始星点1', { visible: true });
+              layerBuffers.set(955, sourcePixel);
+              doc.layers = [rawSt1, starlessLayer];
+              doc.activeLayers = [rawSt1];
+              ps.action.batchPlay = simulatePsBatch;
+              const s1Res = await runTrackedDialog(async (nodes, wait) => {
+                assert.equal(nodes.pane1.style.display, 'flex');
+                nodes.apply.click();
+              });
+              assert.deepEqual(alerts, []);
+              assert.equal(s1Res.sawProgWrap, true, 'Step 1 Apply must display #progWrap progress bar');
+              assert.equal(s1Res.sawApplyDisabled, true, 'Step 1 Apply must disable apply button during generation');
+              assert.equal(s1Res.sawCancelLabel, '取消生成', 'Step 1 Apply must switch cancel button to 取消生成');
+              assert.equal(s1Res.finalPct, 100, 'Step 1 Apply progress bar must reach 100%');
+              assert.ok(s1Res.seenApplyProg.some(e => /写入银河色阶蒙版|三层星点/.test(e.txt)), 'Step 1 Apply must report live step text');
+
+              // Step 2 Apply live progress bar + old boost stays hidden
+              const s1Group = doc.layers.find(l => l.name && l.name.startsWith('星点分层塑型组'));
+              assert.ok(s1Group, 'Step 1 created group');
+              const oldB2 = makeLayer(956, '星点强化组 · 3层 · 滤色', { visible: true, blendMode: 'PassThrough', layers: [] });
+              doc.layers = [oldB2, s1Group, starlessLayer];
+              doc.activeLayers = [s1Group];
+              const s2Res = await runTrackedDialog(async (nodes, wait) => {
+                nodes.st2.click(); await wait();
+                if (nodes.boostWarn.style.display === 'flex') { nodes.boostHideContinue.click(); await wait(); }
+                nodes.apply.click();
+              });
+              assert.deepEqual(alerts, []);
+              assert.equal(s2Res.sawProgWrap, true, 'Step 2 Apply must display #progWrap progress bar');
+              assert.equal(s2Res.finalPct, 100, 'Step 2 Apply progress bar must reach 100%');
+              assert.ok(s2Res.seenApplyProg.some(e => /拷贝缩星后星点|写入强化组蒙版|强化组/.test(e.txt)), 'Step 2 Apply must report live step text');
+              assert.equal(oldB2.visible, false, 'Step 2 Apply must keep old boost group hidden (not re-shown by dialog finally!)');
+
+              // Step 3 Apply live progress bar + old halo stays hidden
+              const newB2 = doc.layers.find(l => l.id !== oldB2.id && l.name && l.name.startsWith('星点强化组'));
+              assert.ok(newB2, 'Step 2 created new boostGroup');
+              const oldH3 = makeLayer(957, '星点柔焦 · #' + s1Group.id + ' · 5 颗 · PSF 星晕', { visible: true, blendMode: 'Screen' });
+              doc.layers = [oldH3, newB2, s1Group, starlessLayer];
+              doc.activeLayers = [s1Group];
+              const s3Res = await runTrackedDialog(async (nodes, wait) => {
+                nodes.st3.click(); await wait();
+                if (nodes.boostWarn.style.display === 'flex') { nodes.boostHideContinue.click(); await wait(); await wait(); }
+                nodes.fullScan.checked = true; nodes.fullScan.change(); await wait(); await wait();
+                nodes.followMask.checked = false; nodes.followMask.change(); await wait();
+                nodes.sel.value = 15; nodes.sel.change(); await wait();
+                nodes.apply.click();
+              });
+              assert.deepEqual(alerts, []);
+              assert.equal(s3Res.sawProgWrap, true, 'Step 3 Apply must display #progWrap progress bar');
+              assert.equal(s3Res.finalPct, 100, 'Step 3 Apply progress bar must reach 100%');
+              assert.ok(s3Res.seenApplyProg.some(e => /生成柔焦光晕|柔焦/.test(e.txt)), 'Step 3 Apply must report live tile text');
+              assert.equal(oldH3.visible, false, 'Step 3 Apply must keep old halo hidden (not re-shown by dialog finally!)');
+
+              // Step 3 mid-Apply cancel must abort cleanly with zero error alerts
+              doc.activeLayers = [s1Group];
+              const prevPutPix = ps.imaging.putPixels;
+              const layersBeforeCancel = doc.layers.length;
+              let cancelTriggered = false;
+              let cancelNodesRef = null;
+              ps.imaging.putPixels = async (arg) => {
+                if (!cancelTriggered && cancelNodesRef && cancelNodesRef.cancel) {
+                  cancelTriggered = true;
+                  cancelNodesRef.cancel.click();
+                }
+                return await prevPutPix(arg);
+              };
+              try {
+                await runTrackedDialog(async (nodes, wait) => {
+                  cancelNodesRef = nodes;
+                  nodes.st3.click(); await wait();
+                  if (nodes.boostWarn.style.display === 'flex') { nodes.boostHideContinue.click(); await wait(); await wait(); }
+                  nodes.fullScan.checked = true; nodes.fullScan.change();
+                  for (let k = 0; k < 10 && nodes.apply.disabled; k++) await wait();
+                  nodes.followMask.checked = false; nodes.followMask.change(); await wait();
+                  nodes.sel.value = 15; nodes.sel.change();
+                  for (let k = 0; k < 10 && nodes.apply.disabled; k++) await wait();
+                  assert.equal(nodes.apply.disabled, false, 'Step 3 apply must be ready before testing cancel: ' + nodes.status.textContent);
+                  nodes.apply.click();
+                });
+              } finally {
+                ps.imaging.putPixels = prevPutPix;
+              }
+              assert.equal(cancelTriggered, true, 'mid-Apply cancel must fire while writing halo tiles');
+              assert.deepEqual(alerts, [], 'mid-Apply cancel must NOT raise an error alert');
+            } finally {
+              api.unifiedDialog = prevRealDialog;
+              vm.runInNewContext('unifiedDialog=fakeClipHueDialog;', api);
+            }
           }
           } finally {
             ps.imaging.getLayerMask = origGetMask6;

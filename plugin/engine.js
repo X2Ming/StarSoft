@@ -1005,7 +1005,7 @@ const StarSoft = (()=>{
      const extBase=adaptive?(1-.45*smooth(.06,.28,s.ext||0)):(1-.84*smooth(.032,.225,s.ext||0));
      const extAtten=useRep?(extBase+(1-extBase)*.45*cliffW):extBase;
      // Component 1: exact crisp PSF optics up to ~260% (preserving PSF FWHM advantage over Classic);
-     // Component 2: Lee-Soft wide scattering wing opening smoothly across 260%..1000% with C2 HALO_CUT=9.5 taper.
+     // Component 2: tight high-strength PSF extension across 260%..1000% (never bloats wider than Classic Soft).
      const factor=s.select*(s.haloGain||1)*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
      const drive=amount*.20*factor;
      if(!(drive>0)||!(peak>0))continue;
@@ -1013,18 +1013,18 @@ const StarSoft = (()=>{
      const knee=lock?.25:.31,span=lock?.33:.40;
      const effAmp=(drive<=knee?drive:knee+span*(1-Math.exp(-(drive-knee)/span)))*peak;
      const hiOver=Math.max(0,amount-2.6)*.20*factor;
-     const wideAmp=(lock?.42:.46)*(1-Math.exp(-hiOver/.80))*peak;
-     // Steep cliff stars complete halo ramp inside the bright saturated core (0.36..0.62r) so Screen(S,H) & 4x stacking have 0.0000 crack!
+     const wideAmp=(lock?.22:.26)*(1-Math.exp(-hiOver/1.05))*peak;
+     // Steep cliff stars complete halo ramp inside the bright core so Screen(S,H) & 4x stacking have 0.0000 crack while preserving PSF core crispness.
      const coreIn=lock?(.52-.16*cliffW):.40;
      const coreOutBase=lock?(1.24+.34*hiAmt):(.90+.28*hiAmt);
-     const coreOut=coreOutBase+cliffW*(.62-coreOutBase);
-     const wideOut=1.85+cliffW*(.75-1.85);
+     const coreOut=coreOutBase+cliffW*(.72-coreOutBase);
+     const wideOut=1.60+cliffW*(.76-1.60);
      const s1=2.10*range,s2=3.35*range,w2=.18+.06*hiAmt;
-     const sWide=(3.40+.75*smooth(2.6,10,amount))*range;
+     const sWide=(2.60+.45*smooth(2.6,10,amount))*range;
      const lutLen=Math.ceil(HALO_CUT*range*64)+2;
      if(!useRep){
        const color=s.color.map(c=>1-tint*(1-c));
-       // Crisp steep Moffat optics + optional high-strength wide scattering wing, melted smoothly to 0 by HALO_CUT=9.5.
+       // Crisp steep Moffat optics + tight high-strength PSF extension, melted smoothly to 0 by HALO_CUT=9.5.
        const lut=new Float32Array(lutLen);
        for(let k=0;k<lutLen;k++){
          const t=k/64;
@@ -1035,7 +1035,7 @@ const StarSoft = (()=>{
          const taper=haloTaper(t/(HALO_CUT*range));
          const hBase=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
          if(wideAmp>0){
-           const pW=Math.pow(1+(t/sWide)*(t/sWide),-2.05);
+           const pW=Math.pow(1+(t/sWide)*(t/sWide),-2.45);
            const hWide=wideAmp*pW*smooth(coreIn,wideOut,t)*taper;
            lut[k]=1-(1-hBase)*(1-hWide);
          }else lut[k]=hBase;
@@ -1052,8 +1052,8 @@ const StarSoft = (()=>{
        }
      }else{
        const {cNear,cFar}=repairColorPair(s,tint,ev);
-       const bridgeAmp=cliffW*Math.min(isAdd?.16:.24,effAmp*(isAdd?.32:.42));
-       const bridgeSig=1.25*Math.pow(range,.35);
+       const bridgeAmp=cliffW*Math.min(isAdd?.09:.13,effAmp*(isAdd?.20:.26));
+       const bridgeSig=.80*Math.pow(range,.25);
        const bgEv=s.bgEval||null;
        const bgRef=bgEv&&bgEv.bgRef?bgEv.bgRef:[.3,.3,.3];
        const moatW=ev.moatW*smooth(.15,.90,amount);
@@ -1068,7 +1068,7 @@ const StarSoft = (()=>{
          const prof=(1-w2)*p1+w2*p2;
          const taper=haloTaper(t/(HALO_CUT*range));
          const hBase=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
-         const baseGain=wideAmp>0?(1-(1-hBase)*(1-wideAmp*Math.pow(1+(t/sWide)*(t/sWide),-2.05)*smooth(coreIn,wideOut,t)*taper)):hBase;
+         const baseGain=wideAmp>0?(1-(1-hBase)*(1-wideAmp*Math.pow(1+(t/sWide)*(t/sWide),-2.45)*smooth(coreIn,wideOut,t)*taper)):hBase;
          const brGate=cliffW>0?(smooth(coreIn,.62,t)*Math.exp(-.5*(Math.max(0,t-.62)/bridgeSig)**2)*taper):0;
          const totalGain=baseGain+bridgeAmp*brGate;
          const colMix=smooth(1.25,2.80,t);
@@ -1167,6 +1167,7 @@ const StarSoft = (()=>{
      const coreIn=.45-.10*cliffW;
      const innerHi=innerBase+cliffW*(.62-innerBase);
      const coreEnd=.72-.18*cliffW;
+     const farW=add?.38:.62,farRng=add?1.85:2.08;
      coreMeta.push({s,coreIn,coreEnd});
      if(!useRep){
        for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
@@ -1174,7 +1175,7 @@ const StarSoft = (()=>{
         for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
          let d2=(i-u)*(i-u)+yy;
          if(d2>R*R||d2<.2025*r*r)continue;
-         const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*haloTaper(t/(HALO_CUT*range)));
+         const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*farW*raw(t,range*farRng,model,innerHi)*haloTaper(t/(HALO_CUT*range)));
          if(z<.5/65535)continue;
          let b=(i+w*j)*3;touched=true;
          const gain=z;
@@ -1200,7 +1201,7 @@ const StarSoft = (()=>{
          const t=ki/64;
          if(t<=coreIn)continue;
          const taper=haloTaper(t/(HALO_CUT*range));
-         const baseGain=amplitude*((1-far)*raw(t,range,model,innerHi,coreIn)+far*.38*raw(t,range*1.85,model,innerHi,coreIn)*taper);
+         const baseGain=amplitude*((1-far)*raw(t,range,model,innerHi,coreIn)+far*farW*raw(t,range*farRng,model,innerHi,coreIn)*taper);
          const brGate=cliffW>0?(smooth(coreIn,.62,t)*Math.exp(-.5*(Math.max(0,t-.62)/bridgeSig)**2)*taper):0;
          const totalGain=baseGain+bridgeAmp*brGate;
          const colMix=smooth(1.25,2.80,t);
@@ -1290,8 +1291,9 @@ const StarSoft = (()=>{
     return list.map(s=>{
       const u=(grade>0&&list.length>1)?clip(1-(hi-logScore(s))/span):1;
       const magScale=grade>0?(floor+(1-floor)*Math.pow(u,gamma)):1;
+      // 1.55x outer support compensates the silky C2 Gaussian*cubic taper so FWHM matches 0.7.2 without clipping Step 3 halos.
       return {
-        x:Math.round(s.x),y:Math.round(s.y),r:s.r,R:Math.max(2,s.r*radius),
+        x:Math.round(s.x),y:Math.round(s.y),r:s.r,R:Math.max(2,s.r*radius*1.55),
         weight:weight*magScale*(s.sel===undefined?1:clip(s.sel)),
         rank:u
       };

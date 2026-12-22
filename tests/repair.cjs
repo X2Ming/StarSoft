@@ -415,6 +415,27 @@ function screenComp(bg, star, halo) {
     const sErr = Math.hypot(sMain.x - 128.25, sMain.y - 128.35);
     assert.ok(sErr < 0.15, `Small star with neighbor 8.5px away must stay centered (<0.15px, got ${sErr.toFixed(3)}px)`);
   }
+
+  // (e) Classic Soft vs PSF clear optical separation across ALL strengths (240%..1000%) on both smooth & shrunk stars!
+  {
+    const sepBox = { x: 0, y: 0, w: 241, h: 241 };
+    const sepStars = [
+      { name: 'smooth', s: { x: 120, y: 120, r: 8, p: 0.98, pEff: 1.0, score: 14, select: 1, reliability: 0.95, ext: 0.01, screenGain: 1.35, color: [0.5, 0.75, 1], wingSamples: [0.06, 0.015, 0.004], repair: { rimColor: [0.5, 0.75, 1], cliffRaw: 0, colorRiskRaw: 0 } } },
+      { name: 'shrunk', s: { x: 120, y: 120, r: 8, p: 0.98, pEff: 1.0, score: 14, select: 1, reliability: 0.95, ext: 0.01, screenGain: 1.35, color: [0.5, 0.75, 1], wingSamples: [0.06, 0.015, 0.004], repair: { rimColor: [0.55, 0.8, 1], cliffRaw: 0.65, colorRiskRaw: 0.25 } } }
+    ];
+    for (const { name, s } of sepStars) {
+      for (const [amount, range] of [[2.4, 1.25], [2.9, 1.45], [3.4, 1.5], [5.0, 1.8], [10.0, 2.5]]) {
+        const outC = StarSoft.paint([s], sepBox, { model: 'moffat', amount, range, far: 0.28, tint: 0.85, repairHalo: true }).rgb;
+        const outP = StarSoft.paint([s], sepBox, { model: 'psf', amount, range, far: 0.28, tint: 0.85, repairHalo: true, lockCore: true, adaptive: true }).rgb;
+        let eC = 0, eP = 0;
+        for (let k = 0; k < outC.length; k++) { eC += outC[k]; eP += outP[k]; }
+        const ratio = eP / eC;
+        assert.ok(ratio < 0.72 && ratio > 0.35, `${name} ${Math.round(amount * 100)}%: PSF must stay clearly tighter than Classic Soft without collapsing (P/C=${ratio.toFixed(2)})`);
+        const atR = (o, m) => o[(120 * 241 + 120 + Math.round(m * 8)) * 3 + 2] / 65535;
+        assert.ok(atR(outP, 3) < 0.78 * atR(outC, 3), `${name} ${Math.round(amount * 100)}%: PSF 3r outer wing (${atR(outP, 3).toFixed(3)}) must stay tighter than Classic (${atR(outC, 3).toFixed(3)})`);
+      }
+    }
+  }
 }
 
-console.log('repair OK (super-bright + small-star auto crack seal, connected-core centroid, 8-octant moat/pos, nebula immunity, blend modes, border safety, star-floor diagnostics, pure 100% tint, silky C2 auto-dab & 1000%/3.0x recalibrated halos)');
+console.log('repair OK (super-bright + small-star auto crack seal, connected-core centroid, 8-octant moat/pos, nebula immunity, blend modes, border safety, star-floor diagnostics, pure 100% tint, silky C2 auto-dab, Classic-vs-PSF separation & 1000%/3.0x recalibrated halos)');
