@@ -250,7 +250,7 @@ function detectBase(){
    const hasDupHalo=gSibs.some(l=>l.name.indexOf('星点柔焦 · #'+group.id+' ·')===0&&l.visible);
    const kids=Array.from(group.layers||[]);
    const innerStar=kids.find(l=>l.kind===C.LayerKind.NORMAL&&/银河内/.test(l.name))||kids.find(l=>l.kind===C.LayerKind.NORMAL&&!l.isClippingMask)||null;
-   const pickedAdj=(!isGroup(picked)&&picked.kind!==C.LayerKind.NORMAL)?picked:null;
+   const pickedAdj=(!isGroup(picked)&&picked.kind!==C.LayerKind.NORMAL&&!picked.isClippingMask)?picked:null;
    return Object.assign(base,{
      splitMode:pickedAdj?'adjust':'groupMask',
      canSoft:true,hasDupHalo,preferredBoostId,
@@ -963,6 +963,35 @@ async function ensureStarBgEvaluated(src,stars,opt,cache,stopped=null,ctx=null,v
    }
  }
 }
+async function addClippedCurves(doc,target,name){
+ if(!target||!ps.action||typeof ps.action.batchPlay!=='function')return null;
+ try{
+   const beforeSibs=siblingsOf(doc,target);
+   const beforeIdx=beforeSibs.findIndex(l=>l.id===target.id);
+   const prevAboveId=beforeIdx>0?beforeSibs[beforeIdx-1].id:null;
+   const [selRes,mkRes]=await ps.action.batchPlay([
+     {_obj:'select',_target:[{_ref:'layer',_id:target.id}],makeVisible:false,_options:{dialogOptions:'dontDisplay'}},
+     {_obj:'make',_target:[{_ref:'adjustmentLayer'}],using:{
+       _obj:'adjustmentLayer',
+       name,
+       type:{_obj:'curves',presetKind:{_enum:'presetKindType',_value:'presetKindDefault'}}
+     },_options:{dialogOptions:'dontDisplay'}}
+   ],{});
+   if((selRes&&selRes._obj==='error')||(mkRes&&mkRes._obj==='error'))return null;
+   const afterSibs=siblingsOf(doc,target);
+   const afterIdx=afterSibs.findIndex(l=>l.id===target.id);
+   const adj=afterIdx>0?afterSibs[afterIdx-1]:null;
+   if(!adj||adj.id===target.id||adj.id===prevAboveId||adj.kind===C.LayerKind.NORMAL||isGroup(adj))return null;
+   if(adj.name!==name){try{adj.name=name}catch(_){}}
+   if(!adj.isClippingMask){
+     await ps.action.batchPlay([
+       {_obj:'select',_target:[{_ref:'layer',_id:adj.id}],makeVisible:false,_options:{dialogOptions:'dontDisplay'}},
+       {_obj:'groupEvent',_target:[{_ref:'layer',_enum:'ordinal',_value:'targetEnum'}],_options:{dialogOptions:'dontDisplay'}}
+     ],{});
+   }
+   return adj;
+ }catch(_){return null}
+}
 // Attach a clipped native Hue/Saturation adjustment layer onto the generated halo layer
 // inside the same history step so users can freely fine-tune halo saturation/hue in Photoshop.
 async function addHaloSaturationClip(doc,output){
@@ -1167,13 +1196,16 @@ async function applyMaskOrSplit(src,ctx,bgField,opt){
    ord=orderKids();
    if(ord.iBase>=0&&ord.iOut>=0&&ord.iBase<ord.iOut)await outerLayer.move(baseStar,C.ElementPlacement.PLACEBEFORE);
 
-   await writeMaskTiles(doc,innerLayer.id,maskGrid,bgField,bitDepth,0,ctx,.70,.29,'写入银河色阶蒙版');
+   await writeMaskTiles(doc,innerLayer.id,maskGrid,bgField,bitDepth,0,ctx,.70,.24,'写入银河色阶蒙版');
    if(group.blendMode!==bConst)group.blendMode=bConst;
    baseStar.visible=false;
    outerLayer.visible=innerLayer.visible=true;
+   progress(ctx,.96,'创建分区剪贴缩星曲线');
+   const innerCurve=await addClippedCurves(doc,innerLayer,'缩星曲线 · 银河内');
+   const outerCurve=await addClippedCurves(doc,outerLayer,'缩星曲线 · 银河外');
    progress(ctx,1,"三层星点塑型组已建立");
    okay=true;
-   return {group,innerLayer,outerLayer,baseStar};
+   return {group,innerLayer,outerLayer,baseStar,innerCurve,outerCurve};
  }finally{await ctrl.resumeHistory(sid,okay)}
 }
 
@@ -2190,7 +2222,7 @@ async function unifiedDialog(src,data){
    $('mpv').style.visibility='visible';
    $('mpv').src=url;
    $('n').textContent=maskAction==='adjust'?'目标：'+src.adjustLayer.name:(maskAction==='groupMask'?'更新蒙版：'+src.maskTarget.name:(isPair?((src.pairCertain?'':'请核对 · ')+(src.starless.id===src.topAnchor.id?'上层去星图 · 下层有星原图':'上层有星原图 · 下层去星图')):'三层星点塑型组 · '+blendLabel(mo.blendMode)));
-   $('status').textContent=maskAction==='adjust'?'非破坏输出 · 16 位反向保护蒙版写入曲线层，可继续用黑白画笔精修。':'非破坏输出 · 三层星点（银河内 + 银河外 + 原始备份）统一放入星点塑型组，支持单步撤销。';
+   $('status').textContent=maskAction==='adjust'?'非破坏输出 · 16 位反向保护蒙版写入曲线层，可继续用黑白画笔精修。':'非破坏输出 · 三层星点（银河内 + 银河外 + 原始备份）与分区剪贴缩星曲线统一放入星点塑型组，支持单步撤销。';
    ready=true;
  }
  async function refreshBoost(){

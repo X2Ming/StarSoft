@@ -1413,7 +1413,8 @@ assert.equal(typeof starSoftCmd, 'function');
           const container = active && active.parent ? active.parent.layers : doc.layers;
           const idx = active ? container.indexOf(active) : 0;
           const adj = makeLayer(nextId++, (cmd.using && cmd.using.name) || '色相/饱和度 1', {
-            kind: 'HueSaturation', isClippingMask: false, visible: true, parent: active ? active.parent : null
+            kind: (cmd.using && cmd.using.type && cmd.using.type._obj === 'curves') ? 'Curves' : 'HueSaturation',
+            isClippingMask: false, visible: true, parent: active ? active.parent : null
           });
           container.splice(idx >= 0 ? idx : 0, 0, adj);
           doc.activeLayers = [adj];
@@ -2105,7 +2106,7 @@ assert.equal(typeof starSoftCmd, 'function');
             ps.action.batchPlay = origBatchMask;
           }
 
-          // (6E) Step 1 default blend mode must be Linear Dodge (Add) — exact additive inverse of Difference separation!
+          // (6E) Step 1 default blend mode must be Linear Dodge (Add) + auto-clipped shrink Curves on BOTH inner & outer star layers!
           {
             const applySplitFn = vm.runInNewContext('applyMaskOrSplit', api);
             const rawSt = makeLayer(945, '初始星层', { visible: true });
@@ -2115,10 +2116,27 @@ assert.equal(typeof starSoftCmd, 'function');
             const srcDefB1 = pick();
             const bgDef = E.createBgField(w, h, 64);
             E.finalizeBgField(bgDef);
+            ps.action.batchPlay = simulatePsBatch;
             const resDef = await applySplitFn(srcDefB1, { isCancelled: false, reportProgress() {}, hostControl: { async suspendHistory() { return 1; }, async resumeHistory() {} } }, bgDef, Object.assign({}, E.resolvePreset('auto', bgDef), { maskAction: 'single' }));
             assert.equal(resDef.group.blendMode, 'LinearDodge', 'Step 1 default group blendMode must be LinearDodge (Add)');
             assert.ok(resDef.group.name.includes('线性减淡(添加)'), 'Step 1 default group name must reflect 线性减淡(添加)');
             assert.equal(resDef.baseStar.visible, false, 'Backup original star layer must remain hidden after grouping');
+            assert.equal(resDef.group.layers.length, 5, 'Group must contain innerCurve, innerLayer, outerCurve, outerLayer, baseStar');
+            assert.equal(resDef.group.layers[0].name, '缩星曲线 · 银河内');
+            assert.equal(resDef.group.layers[0].kind, 'Curves');
+            assert.equal(resDef.group.layers[0].isClippingMask, true);
+            assert.equal(resDef.group.layers[1].id, resDef.innerLayer.id);
+            assert.equal(resDef.group.layers[2].name, '缩星曲线 · 银河外');
+            assert.equal(resDef.group.layers[2].kind, 'Curves');
+            assert.equal(resDef.group.layers[2].isClippingMask, true);
+            assert.equal(resDef.group.layers[3].id, resDef.outerLayer.id);
+            assert.equal(resDef.group.layers[4].id, resDef.baseStar.id);
+            // Reopening StarSoft while one of the auto-clipped shrink Curves inside 星点分层塑型组 is selected goes straight to Step 2!
+            doc.activeLayers = [resDef.outerCurve];
+            const reopenFromInnerCurve = pick();
+            assert.equal(reopenFromInnerCurve.starGroup.id, resDef.group.id);
+            assert.equal(reopenFromInnerCurve.defaultTab, 'soft', 'Clipped curve inside starGroup should reopen directly into Step 2, not Step 1');
+            assert.equal(reopenFromInnerCurve.adjustLayer, null);
           }
           } finally {
             ps.imaging.getLayerMask = origGetMask6;
