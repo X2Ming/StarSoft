@@ -101,17 +101,24 @@ function screenComp(bg, star, halo) {
   assert.ok(giant.bgEval.maxNegRGB[0] > 0.014, `Must detect R dark moat: ${giant.bgEval.maxNegRGB[0]}`);
   assert.ok(giant.bgEval.maxPosAny < 0.004, `No positive residual on pure moat: ${giant.bgEval.maxPosAny}`);
 
-  // Super-bright-only mode: giant repaired, small untouched
+  // Default auto mode (repairAll=false): giant gets full cliff+moat repair, AND curve-shrunk small star auto-seals its steep cliff (never moat!)
   const evGiant = StarSoft.evaluateStarRepair(giant, { repairHalo: true, repairAll: false });
   const evSmall = StarSoft.evaluateStarRepair(small, { repairHalo: true, repairAll: false });
   assert.equal(evGiant.active, true, 'Giant cliff+moat star must activate');
   assert.ok(evGiant.cliffW > 0.6 && evGiant.moatW > 0.7, `Giant weights too low: ${JSON.stringify(evGiant)}`);
-  assert.equal(evSmall.active, false, `Small star must stay inactive when repairAll=false: ${JSON.stringify(evSmall)}`);
+  assert.equal(evSmall.active, true, `Curve-shrunk small star must auto-seal steep cliff even under default repairAll=false: ${JSON.stringify(evSmall)}`);
+  assert.ok(evSmall.cliffW > 0.5, `Small curve-shrunk star must get strong cliff sealing: ${JSON.stringify(evSmall)}`);
+  assert.equal(evSmall.moatW, 0, 'Small 3.4px star must never trigger bg moat fill');
 
-  // All-star mode: small star activates for cliff/color, but NOT for bg moat fill!
+  // Mild-color-only small star (smooth shoulder, no cliff): untouched when repairAll=false, repaired when repairAll=true
+  const mildSmall = { r: 3.4, repair: { cliffRaw: 0.12, colorRiskRaw: 0.35 } };
+  assert.equal(StarSoft.evaluateStarRepair(mildSmall, { repairHalo: true, repairAll: false }).active, false, 'Mild small star untouched without repairAll');
+  assert.equal(StarSoft.evaluateStarRepair(mildSmall, { repairHalo: true, repairAll: true }).active, true, 'Mild small star repaired with repairAll=true');
+
+  // All-star mode: small star activates for full cliff+color, still NOT for bg moat fill!
   const evSmallAll = StarSoft.evaluateStarRepair(small, { repairHalo: true, repairAll: true });
   assert.equal(evSmallAll.active, true, 'Small curve-shrunk star must activate when repairAll=true');
-  assert.ok(evSmallAll.cliffW > 0.3 || evSmallAll.colorW > 0.2, `Small star needs cliff/color repair: ${JSON.stringify(evSmallAll)}`);
+  assert.ok(evSmallAll.cliffW > 0.5 && evSmallAll.colorW >= evSmall.colorW, `Small star repairAll check: ${JSON.stringify(evSmallAll)}`);
   assert.equal(evSmallAll.moatW, 0, 'Small 3.4px star must never trigger bg moat fill');
 
   // Off mode matches legacy paint identically
@@ -143,11 +150,11 @@ function screenComp(bg, star, halo) {
     const dRRep = sampleMoatR(compRep);
     assert.ok(dRRep > dRBase + 0.012, `${model} must lift red moat deficit (base=${dRBase.toFixed(4)}, rep=${dRRep.toFixed(4)})`);
 
-    // Check small star region is byte-identical in Super-Bright-Only mode vs Legacy, and changed in All-Star mode
-    const smallDiffSuper = Math.abs(repSuper.rgb[(110 * w + 101) * 3] - legacy.rgb[(110 * w + 101) * 3]);
-    const smallDiffAll = Math.abs(repAll.rgb[(110 * w + 101) * 3] - legacy.rgb[(110 * w + 101) * 3]);
-    assert.equal(smallDiffSuper, 0, `${model} small star must be untouched in super-bright-only mode`);
-    assert.ok(smallDiffAll > 50, `${model} small star must be repaired in all-star mode (diff=${smallDiffAll})`);
+    // Small curve-shrunk star is now auto-sealed in BOTH default auto mode and all-star mode (zero dark crack ring!)
+    const smallDiffAuto = Math.abs(repSuper.rgb[(110 * w + 98) * 3] - legacy.rgb[(110 * w + 98) * 3]);
+    const smallDiffAll = Math.abs(repAll.rgb[(110 * w + 98) * 3] - legacy.rgb[(110 * w + 98) * 3]);
+    assert.ok(smallDiffAuto > 50, `${model} small steep star must be auto-sealed in default mode (diff=${smallDiffAuto})`);
+    assert.ok(smallDiffAll > 50, `${model} small steep star must be repaired in all-star mode (diff=${smallDiffAll})`);
   }
 
   // Blend modes safety check (linearDodge, dodge, lighten, lighterColor)
@@ -172,6 +179,7 @@ function screenComp(bg, star, halo) {
   assert.ok(s && s.repair, 'Natural star detected');
   assert.ok(s.repair.cliffRaw < 0.20, `Natural smooth optical star must have low cliffRaw: ${s.repair.cliffRaw}`);
   assert.ok(s.repair.colorRiskRaw < 0.15, `Natural smooth optical star must have low colorRiskRaw: ${s.repair.colorRiskRaw}`);
+  assert.equal(StarSoft.evaluateStarRepair(s, { repairHalo: true, repairAll: false }).active, false, 'Natural smooth star must stay inactive in auto mode');
 }
 
 // 3. Asymmetric H-alpha nebula / dark dust lane must yield ZERO background false positives
@@ -316,4 +324,97 @@ function screenComp(bg, star, halo) {
   }
 }
 
-console.log('repair OK (super-bright + all-star evaluator, 8-octant moat/pos, nebula immunity, blend modes, border safety, star-floor diagnostics, pure 100% tint)');
+// 7. v0.8.1: Silky C2 Gaussian-cubic auto-dab mask, recalibrated 0..1000% / 0.55..3.0x optical softening, silky HALO_CUT=9.5 outer tail, & crack-free small stars!
+{
+  assert.equal(StarSoft.HALO_CUT, 9.5, 'HALO_CUT must be exported as 9.5');
+  // (a) Auto-dab mask C2 silky outer feather under 5x Screen stacking (no Mach-band hard edge!)
+  const mBox = { x: 0, y: 0, w: 201, h: 201 };
+  const dab = StarSoft.renderBoostMaskF([{ x: 100, y: 100, R: 80, weight: 0.75 }], mBox);
+  assert.ok(Math.abs(dab[100 * 201 + 100] - 0.75) < 1e-6, 'center stays at exact weight');
+  assert.ok(dab[100 * 201 + 164] < 0.01, `u=0.80 outer rim must feather smoothly below 1% (got ${dab[100 * 201 + 164].toFixed(4)})`);
+  const stacked90 = 1 - Math.pow(1 - dab[100 * 201 + 172], 5);
+  assert.ok(stacked90 < 0.005, `u=0.90 must remain <0.5% even under 5x Screen stacking (got ${(stacked90*100).toFixed(3)}%)`);
+
+  // (b) Recalibrated 0..1000% / 0.55..3.0x optical progression + silky outer cutoff even under 4x duplication!
+  const testStar = { x: 250, y: 250, r: 6.0, p: 0.94, score: 10, select: 1, reliability: 1, ext: 0, color: [0.45, 0.72, 1.0] };
+  const sBox = { x: 0, y: 0, w: 500, h: 500 };
+  for (const model of ['psf', 'moffat']) {
+    const energies = [];
+    for (const [amount, range] of [[2.4, 1.25], [5.0, 1.25], [7.5, 2.0], [10.0, 2.5], [10.0, 3.0]]) {
+      const out = StarSoft.paint([testStar], sBox, { model, amount, range, tint: 1.0 }).rgb;
+      let sum = 0;
+      for (let i = 2; i < out.length; i += 3) sum += out[i];
+      energies.push(sum);
+    }
+    for (let k = 1; k < energies.length; k++) {
+      assert.ok(energies[k] > energies[k - 1] * 1.15, `${model} energy must grow meaningfully across recalibrated 240%->1000%/3.0x (${energies.map(e=>Math.round(e/1e5)).join(' -> ')})`);
+    }
+    // Check 4x-stacked outer halo at 82% of HALO_CUT on extreme 1000% / 3.0x stays silky (< 1.2%)
+    const extreme = StarSoft.paint([testStar], sBox, { model, amount: 10.0, range: 3.0, tint: 1.0 }).rgb;
+    const dxEdge = Math.round(0.82 * StarSoft.HALO_CUT * 3.0 * testStar.r);
+    const valEdge = extreme[(250 * 500 + 250 + dxEdge) * 3 + 2] / 65535;
+    const dup4 = 1 - Math.pow(1 - valEdge, 4);
+    assert.ok(dup4 < 0.012, `${model} 1000%/3.0x 4x-duplicated outer edge at 82% cut must stay silky (<1.2%, got ${(dup4*100).toFixed(2)}%)`);
+  }
+
+  // (c) Small curve-shrunk + 7-layer-boosted star has ZERO dark crack ring even at 500% 4x duplicated!
+  const { bg: sBg, star: sStar, w: sw, h: sh } = makeSyntheticField({
+    w: 180, h: 180,
+    bgFn: () => [0.34, 0.35, 0.32],
+    stars: [{ x: 90, y: 90, r: 3.6, peak: 1.45, col: [0.65, 0.80, 1.0], curveShrunk: true }]
+  });
+  const sCh = StarSoft.choose(StarSoft.scan(sStar, sw, sh, 0, 0, { x: 0, y: 0, w: sw, h: sh }, sBg), { threshold: 1.5 });
+  assert.equal(sCh.length, 1);
+  for (const model of ['psf', 'moffat']) {
+    const hOut = StarSoft.paint(sCh, { x: 0, y: 0, w: sw, h: sh }, { model, amount: 5.0, range: 2.0, tint: 1.0, repairHalo: true, repairAll: false }).rgb;
+    let minY = 1, maxDip = 0;
+    for (let dx = 0; dx <= 24; dx++) {
+      const j = (90 * sw + 90 + dx) * 3;
+      const rgb = [0, 1, 2].map(c => {
+        let v = 1 - (1 - sBg[j + c] / 65535) * (1 - sStar[j + c] / 65535);
+        const hv = hOut[j + c] / 65535;
+        for (let k = 0; k < 4; k++) v = 1 - (1 - v) * (1 - hv);
+        return v;
+      });
+      const y = 0.24 * rgb[0] + 0.52 * rgb[1] + 0.24 * rgb[2];
+      if (y < minY) minY = y;
+      else if (y - minY > maxDip) maxDip = y - minY;
+    }
+    assert.ok(maxDip < 0.004, `${model} small shrunk+boosted star must have ZERO crack ring even under 4x dup (got dip=${maxDip.toFixed(4)})`);
+  }
+
+  // (d) Connected-core centroid precision: immune to nearby bright companion stars & asymmetric outer coma!
+  {
+    const cw = 256, ch = 256;
+    const mk = fn => {
+      const b = new Uint16Array(cw * ch * 3);
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+        const v = Math.round(clip(fn(x, y)) * 65535), j = (y * cw + x) * 3;
+        b[j] = b[j + 1] = b[j + 2] = v;
+      }
+      return b;
+    };
+    const compField = mk((x, y) => {
+      const main = Math.min(0.95, 2.6 * Math.pow(1 + (Math.hypot(x - 128.3, y - 128.4) / 7.2) ** 2, -2.0));
+      const c1 = 0.92 * Math.exp(-0.5 * (Math.hypot(x - 128, y - 108) / 2.2) ** 2);
+      const c2 = 0.78 * Math.exp(-0.5 * (Math.hypot(x - 143, y - 135) / 2.0) ** 2);
+      const coma = 0.25 * Math.exp(-0.5 * (((x - 128) / 14) ** 2 + ((y - 116) / 16) ** 2));
+      return Math.max(main, c1, c2) + coma * (1 - main);
+    });
+    const found = StarSoft.choose(StarSoft.scan(compField, cw, ch, 0, 0, { x: 40, y: 40, w: 176, h: 176 }), 1.5);
+    const mainS = found.sort((a, b) => Math.hypot(a.x - 128.3, a.y - 128.4) - Math.hypot(b.x - 128.3, b.y - 128.4))[0];
+    const err = Math.hypot(mainS.x - 128.3, mainS.y - 128.4);
+    assert.ok(err < 0.25, `Bright star with close companions & coma must stay accurately centered (<0.25px, got ${err.toFixed(3)}px)`);
+
+    const smallComp = mk((x, y) => Math.min(1,
+      0.90 * Math.exp(-0.5 * (Math.hypot(x - 128.25, y - 128.35) / 2.7) ** 2) +
+      0.75 * Math.exp(-0.5 * (Math.hypot(x - 128, y - 119.8) / 1.8) ** 2)
+    ));
+    const sf = StarSoft.choose(StarSoft.scan(smallComp, cw, ch, 0, 0, { x: 40, y: 40, w: 176, h: 176 }), 1.5);
+    const sMain = sf.sort((a, b) => Math.hypot(a.x - 128.25, a.y - 128.35) - Math.hypot(b.x - 128.25, b.y - 128.35))[0];
+    const sErr = Math.hypot(sMain.x - 128.25, sMain.y - 128.35);
+    assert.ok(sErr < 0.15, `Small star with neighbor 8.5px away must stay centered (<0.15px, got ${sErr.toFixed(3)}px)`);
+  }
+}
+
+console.log('repair OK (super-bright + small-star auto crack seal, connected-core centroid, 8-octant moat/pos, nebula immunity, blend modes, border safety, star-floor diagnostics, pure 100% tint, silky C2 auto-dab & 1000%/3.0x recalibrated halos)');

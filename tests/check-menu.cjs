@@ -187,7 +187,8 @@ if (fs.existsSync(path.join(root, 'test'))) {
   const crowd = found.find(s => Math.abs(s.x - 210) < 3);
   const warm = found.find(s => Math.abs(s.x - 340) < 3);
   assert.ok(iso && crowd && warm);
-  assert.ok(Math.abs(crowd.ext - iso.ext) < 0.015);
+  assert.ok(Math.hypot(crowd.x - 210, crowd.y - 110) < 0.05, `crowded neighbors must not yank star center (got ${crowd.x.toFixed(3)},${crowd.y.toFixed(3)})`);
+  assert.ok(crowd.ext <= iso.ext + 0.01 && Math.abs(crowd.ext - iso.ext) < 0.02);
   assert.ok(warm.ext > 0.12);
 
   // Commutative Screen overlap
@@ -275,12 +276,14 @@ function makeLayer(id, name, extra = {}) {
     id, name, kind: 'RGB', visible: true, blendMode: 'Normal', isBackgroundLayer: false, isClippingMask: false,
     ...extra,
     move: async (target, pos) => {
-      const list = doc.layers;
-      const from = list.indexOf(l);
-      if (from >= 0) list.splice(from, 1);
-      if(target.parent){l.parent=target.parent;const a=l.parent.layers;a.splice(a.indexOf(target),0,l);return}
-      const to = list.indexOf(target);
-      list.splice(to >= 0 ? to : 0, 0, l);
+      const fromList = l.parent ? l.parent.layers : doc.layers;
+      const from = fromList.indexOf(l);
+      if (from >= 0) fromList.splice(from, 1);
+      const toList = target.parent ? target.parent.layers : doc.layers;
+      l.parent = target.parent || null;
+      const to = toList.indexOf(target);
+      const idx = pos === 'placeAfter' ? (to >= 0 ? to + 1 : toList.length) : (to >= 0 ? to : 0);
+      toList.splice(idx, 0, l);
     },
     duplicate: async () => {
       const nid = nextId++;
@@ -350,7 +353,7 @@ const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
     DocumentMode: { RGB: 'RGB' },
     LayerKind: { NORMAL: 'RGB', GROUP: 'Group', SMARTOBJECT: 'SmartObject' },
     BlendMode: { NORMAL: 'Normal', SCREEN: 'Screen', COLORDODGE: 'ColorDodge', LINEARDODGE: 'LinearDodge', LIGHTEN: 'Lighten', LIGHTERCOLOR: 'LighterColor', PASSTHROUGH: 'passThrough' },
-    ElementPlacement: { PLACEBEFORE: 'placeBefore' }
+    ElementPlacement: { PLACEBEFORE: 'placeBefore', PLACEAFTER: 'placeAfter' }
   },
   core: { executeAsModal: async (fn, opt) => { assert.ok(opt.interactive); return fn(ctx); } },
   imaging: {
@@ -545,16 +548,24 @@ assert.equal(typeof starSoftCmd, 'function');
   for (let x of [240, 1024, 600]) { assert.equal(at(x), 0); assert.equal(full[(160 * w + x) * 4 + 3], 0); }
   assert.ok(at(254) > 0); assert.equal(at(254), at(1010)); assert.equal(at(254), at(1038));
 
-  // Duplicate guard now disables soft tab gracefully inside unified panel (so Mask tab still accessible!)
+  // Existing visible halo NO LONGER locks out Step 2/3! Re-running Step 3 auto-hides the old halo non-destructively!
+  const prevHaloLayer = doc.layers[0];
+  assert.equal(prevHaloLayer.visible, true);
   api.fakeDupDialog = async (src, data) => {
     await data.load();
-    assert.equal(data.softReady, false);
+    assert.equal(src.canSoft, true, 'Existing visible halo must NOT disable Step 2/3');
+    assert.equal(data.softReady, true);
     assert.equal(src.hasDupHalo, true);
-    return null;
+    return { action: 'soft', chosen: E.choose(data.all, 4), opt: { range: 1, amount: 1.62, model: 'moffat' } };
   };
   vm.runInNewContext('unifiedDialog=fakeDupDialog;', api);
   await starSoftCmd();
   assert.deepEqual(alerts, []);
+  assert.equal(prevHaloLayer.visible, false, 'Re-running Step 3 must auto-hide previous visible halo non-destructively');
+  assert.equal(doc.layers.length, 3);
+  assert.equal(doc.layers[1].visible, true, 'New halo layer created visible directly above star layer');
+  assert.equal(doc.layers[2], star);
+  signals.length = 1; // reset for rollback test below
 
   doc.layers = [star]; crash = true;
   vm.runInNewContext('unifiedDialog=fakeDialog;', api);
@@ -1282,6 +1293,11 @@ assert.equal(typeof starSoftCmd, 'function');
             await wait();
             assert.equal(nodes.repairHalo.checked, true, 'reset restores repairHalo ON');
             assert.equal(nodes.repairAll.checked, false, 'reset restores repairAll OFF');
+            // Verify v0.8.1 opened slider limits: amt max=1000, size max=300, bfea max=80 (default 30)
+            assert.equal(Number(nodes.bfea.value), 30, 'bfea default updated to 30 (3.0x) for silky Gaussian dab');
+            assert.ok(main.includes("sl('amt','柔焦强度　240%',0,1000,240)"), 'amt upper limit opened to 1000%');
+            assert.ok(main.includes("sl('size','扩散范围　1.25 ×',55,300,125)"), 'size upper limit opened to 3.00x');
+            assert.ok(main.includes("sl('bfea','圆斑半径',5,80,30)"), 'bfea upper limit opened to 8.0x');
             nodes.cancel.click();
             await p;
           }
@@ -1462,19 +1478,54 @@ assert.equal(typeof starSoftCmd, 'function');
       assert.equal(clipHue.visible, true);
       assert.equal(globalCurves.visible, true);
 
-      // Hide old halo (leaving old clipped Hue/Sat eye-open) -> re-running Step 3 succeeds cleanly without false hasDupHalo!
-      haloLayer.visible = false;
+      // Even WITHOUT hiding old halo first, re-running Step 3 works directly and auto-hides old halo non-destructively!
       doc.activeLayers = [boostGrp];
-      const ctxRerun = pick();
-      assert.equal(ctxRerun.hasDupHalo, false, 'hiding old halo allows Step 3 re-run even when old clipped adj eye stays open');
-      assert.equal(ctxRerun.canSoft, true);
+      const ctxRerunDirect = pick();
+      assert.equal(ctxRerunDirect.hasDupHalo, true);
+      assert.equal(ctxRerunDirect.canSoft, true, 'visible old halo must NOT block Step 3 re-run');
       await starSoftCmd();
       assert.deepEqual(alerts, []);
+      assert.equal(haloLayer.visible, false, 'old visible halo auto-hidden non-destructively on Step 3 re-run');
       // Stack: [globalCurves, oldRenamedClipHue, oldHiddenHalo, NEW 星点柔焦 · 色相饱和度 (clipped), NEW halo, boostGrp, ...]
       assert.equal(doc.layers[3].name, '星点柔焦 · 色相饱和度');
       assert.equal(doc.layers[3].isClippingMask, true);
       assert.ok(doc.layers[4].name.startsWith('星点柔焦 · #'));
+      assert.equal(doc.layers[4].visible, true);
       assert.equal(doc.layers[5].id, boostGrp.id);
+
+      // Selecting boostGrp stacked above clipped curveLayer + single star (WITH visible halo above!) MUST open directly on Step 3!
+      const singleHalo = makeLayer(902, '星点柔焦 · #' + star.id + ' · 2 颗 · PSF 星晕', { visible: true, blendMode: 'Screen' });
+      doc.layers = [singleHalo, boostGrp, curveLayer, star, starlessLayer];
+      doc.activeLayers = [boostGrp];
+      curveLayer.visible = true; star.visible = true; boostGrp.visible = true;
+      let openedOnStep3 = false;
+      api.reopenCurveBoostDialog = async (src, data) => {
+        const nodes = {}, wait = () => new Promise(r => setTimeout(r, 20));
+        api.document = { body: { appendChild() {} }, createElement: () => ({
+          set innerHTML(html) {
+            for (const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)) {
+              const id = tag.match(/ id="([^"]+)"/)[1];
+              const m = tag.match(/ value="([^"]+)"/);
+              nodes[id] = { id, style: {}, textContent: '', value: m ? m[1] : '', checked: /\bchecked\b/.test(tag), disabled: false, addEventListener(ev, fn) { this[ev] = fn; }, querySelectorAll() { return []; }, getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; } };
+            }
+          },
+          querySelector: sel => nodes[sel.slice(1)],
+          remove() {},
+          close() { this.done(); },
+          async uxpShowModal() {
+            const p = new Promise(r => { this.done = r; });
+            await wait();
+            openedOnStep3 = (nodes.pane3.style.display === 'flex' && nodes.st3.disabled === false);
+            nodes.cancel.click();
+            await p;
+          }
+        }) };
+        return realDialog(src, data);
+      };
+      vm.runInNewContext('unifiedDialog=reopenCurveBoostDialog;', api);
+      await starSoftCmd();
+      assert.equal(openedOnStep3, true, 'Reopening from boostGrp above clipped curve+star with visible halo must open directly on Step 3!');
+      vm.runInNewContext('unifiedDialog=fakeClipHueDialog;', api);
 
       // Safety check: if host rejects make adjustmentLayer, pre-existing globalCurves above output must NEVER be touched/renamed/clipped!
       ps.action.batchPlay = async () => [{ _obj: 'error' }];
@@ -1485,10 +1536,585 @@ assert.equal(typeof starSoftCmd, 'function');
       assert.equal(globalCurves.name, '全局调色曲线', 'global Curves name untouched on make failure');
       assert.equal(globalCurves.isClippingMask, false, 'global Curves unclipped on make failure');
       assert.ok(doc.layers[1].name.startsWith('星点柔焦 · #'), 'halo layer still created and painted cleanly');
+
+      // 0.8.1: Simulate real Photoshop UXP bug where `move(groupAnchor, PLACEBEFORE)` traps output INSIDE boostGrp!
+      // Verify `placeAboveAnchor` recovers via Strategy 2 (PLACEAFTER hidden old halo) AND Strategy 4 (batchPlay itemIndex)!
+      {
+        const origCreate = doc.createLayer;
+        const oldHiddenHalo = makeLayer(910, '星点柔焦 · #' + grp1.id + ' · 5 颗 · PSF 星晕', { visible: false, blendMode: 'Screen' });
+        const oldClipHue = makeLayer(911, '星点柔焦 · 色相饱和度', { kind: 'HueSaturation', isClippingMask: true, visible: true });
+        const fgGrp = makeLayer(912, '地景', { kind: 'Group', visible: true, layers: [] });
+        const fgClip = makeLayer(913, '颜色和自然饱和度 2', { kind: 'Vibrance', isClippingMask: true, visible: true });
+        doc.layers = [fgClip, fgGrp, oldClipHue, oldHiddenHalo, boostGrp, grp1, starlessLayer];
+        doc.activeLayers = [boostGrp];
+        boostGrp.visible = true; grp1.visible = true;
+        // Inject Photoshop's real LayerGroup PLACEBEFORE bug: moving PLACEBEFORE boostGrp traps layer INSIDE boostGrp!
+        doc.createLayer = async (kind, opt) => {
+          const l = await origCreate.call(doc, kind, opt);
+          const realMove = l.move;
+          l.move = async (target, pos) => {
+            if (target.id === boostGrp.id && pos === 'placeBefore') {
+              const from = doc.layers.indexOf(l); if (from >= 0) doc.layers.splice(from, 1);
+              l.parent = boostGrp; boostGrp.layers.unshift(l);
+              return;
+            }
+            return realMove(target, pos);
+          };
+          return l;
+        };
+        try {
+          ps.action.batchPlay = simulatePsBatch;
+          await starSoftCmd();
+          assert.deepEqual(alerts, [], 'placeAboveAnchor must recover from LayerGroup PLACEBEFORE trap via PLACEAFTER sibling');
+          const bIdx = doc.layers.findIndex(l => l.id === boostGrp.id);
+          assert.ok(bIdx >= 2 && doc.layers[bIdx - 1].name.startsWith('星点柔焦 · #'), 'New halo placed directly above boostGrp');
+          assert.equal(doc.layers[bIdx - 2].name, '星点柔焦 · 色相饱和度', 'New clipped Hue/Sat placed directly above new halo');
+          assert.equal(doc.layers[bIdx - 2].isClippingMask, true);
+          assert.equal(doc.layers[0].id, fgClip.id, 'Top landscape clipped adjustment untouched');
+          assert.equal(boostGrp.layers.some(l => l.name.startsWith('星点柔焦')), false, 'New halo NOT trapped inside boostGrp');
+
+          // Also test Strategy 4 (batchPlay itemIndex recovery) when BOTH DOM moves fail!
+          doc.layers = [fgClip, fgGrp, boostGrp, grp1, starlessLayer];
+          doc.activeLayers = [boostGrp];
+          doc.createLayer = async (kind, opt) => {
+            const l = await origCreate.call(doc, kind, opt);
+            l.move = async () => {}; // simulate broken DOM move completely
+            return l;
+          };
+          ps.action.batchPlay = async cmds => {
+            const res = [];
+            for (const cmd of cmds) {
+              if (cmd._obj === 'get' && cmd._target && cmd._target[0]._property === 'itemIndex') {
+                const id = cmd._target[1]._id;
+                const pos = doc.layers.findIndex(x => x.id === id);
+                res.push({ itemIndex: doc.layers.length - pos }); // PS bottom-to-top 1-based itemIndex
+              } else if (cmd._obj === 'move' && cmd.to && cmd.to._index) {
+                const id = cmd._target[0]._id;
+                const cur = doc.layers.findIndex(x => x.id === id);
+                const [item] = doc.layers.splice(cur, 1);
+                // Moving downward to bottom-to-top index `to._index` inserts at top-to-bottom `(doc.layers.length + 1) - to._index`
+                const dest = Math.max(0, Math.min(doc.layers.length, doc.layers.length - cmd.to._index));
+                doc.layers.splice(dest, 0, item);
+                res.push({});
+              } else {
+                res.push((await simulatePsBatch([cmd]))[0]);
+              }
+            }
+            return res;
+          };
+          await starSoftCmd();
+          assert.deepEqual(alerts, [], 'placeAboveAnchor must recover via batchPlay itemIndex when DOM move fails');
+          const bIdx2 = doc.layers.findIndex(l => l.id === boostGrp.id);
+          assert.ok(bIdx2 >= 2 && doc.layers[bIdx2 - 1].name.startsWith('星点柔焦 · #'), 'batchPlay itemIndex placed halo directly above boostGrp');
+          assert.equal(doc.layers[bIdx2 - 2].name, '星点柔焦 · 色相饱和度');
+        } finally {
+          doc.createLayer = origCreate;
+        }
+      }
+      // 0.8.1 P1/P2 & Plan B regression suite:
+      // (1) P1 #1 + P2 #2 + Plan B: Step 2 old-boost confirmation banner ([隐藏并继续]/[取消]), excludeBoost scan, s2/s3 cache isolation, visibility restore.
+      // (2) P1 #2: addDabMask & addBoostGroup check placeAboveAnchor return value and fail/rollback cleanly.
+      // (3) P2 #1: visibleHaloSiblings keeps coexisting sibling star scheme's halo visible during preview while hiding all halos for pure background reads.
+      // (4) P2 #3: allowBrightFloor scope isolation (ignoring s3 bright floor does NOT bypass s2 bright floor).
+      {
+        const makeMockDocUI = (onShow) => {
+          const nodes = {}, wait = () => new Promise(r => setTimeout(r, 25));
+          return {
+            body: { appendChild() {} },
+            createElement: () => ({
+              set innerHTML(html) {
+                for (const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)) {
+                  const id = tag.match(/ id="([^"]+)"/)[1];
+                  const m = tag.match(/ value="([^"]+)"/);
+                  nodes[id] = { id, style: {}, textContent: '', value: m ? m[1] : '', checked: /\bchecked\b/.test(tag), disabled: false, addEventListener(ev, fn) { this[ev] = fn; }, querySelectorAll() { return []; }, getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; } };
+                }
+              },
+              querySelector: sel => nodes[sel.slice(1)],
+              remove() {},
+              close() { this.done(); },
+              async uxpShowModal() {
+                const p = new Promise(r => { this.done = r; });
+                await onShow(nodes, wait);
+                await p;
+              }
+            })
+          };
+        };
+
+        // --- (1A) Plan B: entering Step 2 with visible boostGroup shows #boostWarn, blocks apply, and Cancel restores visibility ---
+        doc.layers = [boostGrp, grp1, starlessLayer];
+        doc.activeLayers = [boostGrp];
+        boostGrp.visible = true; grp1.visible = true; starlessLayer.visible = true;
+        let sawCancelGuard = false;
+        api.planBCancelDialog = async (src, data) => {
+          api.document = makeMockDocUI(async (nodes, wait) => {
+            await wait(); await wait();
+            assert.equal(nodes.pane3.style.display, 'flex', 'starts on Step 3 when boostGrp visible');
+            assert.equal(nodes.boostWarn.style.display, 'none', 'Step 3 must NOT show old-boost warning');
+            nodes.st2.click();
+            await wait(); await wait();
+            assert.equal(nodes.boostWarn.style.display, 'flex', 'Step 2 with visible boostGrp must show confirmation banner');
+            assert.equal(nodes.apply.disabled, true, 'Step 2 apply must be blocked until user confirms Hide & Continue');
+            assert.equal(boostGrp.visible, true, 'boostGrp must remain visible before user confirms');
+            sawCancelGuard = true;
+            nodes.boostCancel.click();
+          });
+          return realDialog(src, data);
+        };
+        vm.runInNewContext('unifiedDialog=planBCancelDialog;', api);
+        await starSoftCmd();
+        assert.equal(sawCancelGuard, true);
+        assert.equal(boostGrp.visible, true, 'Canceling Plan B banner must keep old boostGrp visible');
+
+        // --- (1B) Plan B + P1 #1 + P2 #2: Hide & Continue hides boostGrp, scans s2 with excludeBoost=true, keeps s2/s3 caches isolated, restores on Step 3 & Cancel ---
+        const origGetPxB = ps.imaging.getPixels;
+        const scanVisLog = [];
+        ps.imaging.getPixels = async q => {
+          if (!q.targetSize && q.sourceBounds && q.sourceBounds.width >= 512 && !starlessLayer.visible && grp1.visible) {
+            scanVisLog.push(boostGrp.visible);
+          }
+          return origGetPxB(q);
+        };
+        let verifiedPlanBHide = false;
+        try {
+          api.planBHideDialog = async (src, data) => {
+            api.document = makeMockDocUI(async (nodes, wait) => {
+              await wait(); await wait();
+              // Step 3 scans WITH boostGrp visible
+              assert.equal(data.scopes.s3.maskedLoaded || data.scopes.s3.loaded, true, 's3 scope loaded on Step 3');
+              assert.equal(data.scopes.s2.loaded, false, 's2 scope must remain untouched while on Step 3');
+              nodes.st2.click();
+              await wait(); await wait();
+              assert.equal(nodes.boostWarn.style.display, 'flex');
+              nodes.boostHideContinue.click();
+              await wait(); await wait();
+              assert.equal(nodes.boostWarn.style.display, 'none', 'banner hides after Hide & Continue');
+              assert.equal(boostGrp.visible, false, 'old boostGrp hidden during Step 2 after confirmation');
+              // Trigger autoDab scan on Step 2 -> must scan with excludeBoost=true (boostGrp.visible === false) into isolated s2 scope!
+              const beforeIdx = scanVisLog.length;
+              nodes.autoDab.click();
+              await wait(); await wait(); await wait();
+              const s2Scans = scanVisLog.slice(beforeIdx);
+              assert.ok(s2Scans.length > 0, 'Step 2 autoDab must scan tiles into isolated s2 cache');
+              assert.ok(s2Scans.every(v => v === false), 'Step 2 auto-scan MUST exclude old boostGrp (P1 #1)');
+              assert.equal(data.scopes.s2.loaded, true, 's2 scope loaded independently');
+              assert.notStrictEqual(data.scopes.s2.all, data.scopes.s3.all, 's2 and s3 star caches must be completely isolated (P2 #2)');
+              // Switch back to Step 3 -> restores boostGrp.visible=true and shows NO prompt!
+              nodes.st3.click();
+              await wait(); await wait();
+              assert.equal(nodes.boostWarn.style.display, 'none', 'returning to Step 3 shows no prompt');
+              assert.equal(boostGrp.visible, true, 'switching back to Step 3 must restore boostGrp visibility');
+              verifiedPlanBHide = true;
+              nodes.cancel.click();
+            });
+            return realDialog(src, data);
+          };
+          vm.runInNewContext('unifiedDialog=planBHideDialog;', api);
+          await starSoftCmd();
+          assert.equal(verifiedPlanBHide, true);
+          assert.equal(boostGrp.visible, true, 'closing dialog via Cancel must preserve original boostGrp visibility');
+        } finally {
+          ps.imaging.getPixels = origGetPxB;
+        }
+
+        // --- (1C) Already-hidden old boostGrp enters Step 2 directly with NO prompt ---
+        boostGrp.visible = false;
+        doc.layers = [boostGrp, grp1, starlessLayer];
+        doc.activeLayers = [grp1];
+        let enteredDirectNoPrompt = false;
+        api.hiddenBoostDirectDialog = async (src, data) => {
+          api.document = makeMockDocUI(async (nodes, wait) => {
+            await wait(); await wait();
+            assert.equal(nodes.pane2.style.display, 'flex', 'hidden boostGrp opens directly on Step 2');
+            assert.equal(nodes.boostWarn.style.display, 'none', 'already-hidden old boostGrp must NOT prompt');
+            assert.equal(nodes.apply.disabled, false, 'Step 2 ready immediately without prompt');
+            enteredDirectNoPrompt = true;
+            nodes.cancel.click();
+          });
+          return realDialog(src, data);
+        };
+        vm.runInNewContext('unifiedDialog=hiddenBoostDirectDialog;', api);
+        await starSoftCmd();
+        assert.equal(enteredDirectNoPrompt, true);
+        boostGrp.visible = true;
+
+        // --- (2) P1 #2: addDabMask & addBoostGroup reject & roll back when placeAboveAnchor fails ---
+        {
+          const origCreateGrp = doc.createLayerGroup;
+          const origBatchP12 = ps.action.batchPlay;
+          const failCtx = { isCancelled: false, reportProgress() {}, hostControl: { async suspendHistory() { return 1; }, async resumeHistory(_sid, ok) { failHistCommits.push(ok); } } };
+          let failHistCommits = [];
+          doc.layers = [grp1, starlessLayer];
+          doc.activeLayers = [grp1];
+          const srcP12 = pick();
+          doc.createLayerGroup = async (opt) => {
+            const g = await origCreateGrp.call(doc, opt);
+            g.move = async () => {}; // simulate broken move
+            // put group at bottom so it is NOT above grp1
+            const idx = doc.layers.indexOf(g);
+            if (idx >= 0) { doc.layers.splice(idx, 1); doc.layers.push(g); }
+            return g;
+          };
+          ps.action.batchPlay = async () => [{ _obj: 'error' }];
+          try {
+            const addDabMaskFn = vm.runInNewContext('addDabMask', api);
+            await assert.rejects(addDabMaskFn(srcP12, failCtx, [{ x: 256, y: 256, R: 12, weight: 1 }]), /定位独立蒙版组/);
+            assert.deepEqual(failHistCommits, [false], 'addDabMask failure must roll back history');
+
+            failHistCommits = [];
+            const addBoostGroupFn = vm.runInNewContext('addBoostGroup', api);
+            await assert.rejects(addBoostGroupFn(srcP12, failCtx, [], { manual: true, layers: 2, blendMode: 'screen', opacity: 1, core: 0, keep: 0.6, allowBrightFloor: true }), /定位星点强化组/);
+            assert.deepEqual(failHistCommits, [false], 'addBoostGroup failure must roll back history');
+          } finally {
+            doc.createLayerGroup = origCreateGrp;
+            ps.action.batchPlay = origBatchP12;
+          }
+        }
+
+        // --- (3) P2 #1: Multi-scheme coexistence in preview (keep other active star scheme's halo visible in preview, hide all for bg read) ---
+        {
+          const otherStar = makeLayer(920, '另一星层', { visible: true, blendMode: 'Screen' });
+          const haloOwn = makeLayer(921, '星点柔焦 · #' + grp1.id + ' · 2 颗', { visible: true, blendMode: 'Screen' });
+          const clipOwn = makeLayer(922, '星点柔焦 · 色相饱和度', { kind: 'HueSaturation', isClippingMask: true, visible: true });
+          const haloOther = makeLayer(923, '星点柔焦 · #' + otherStar.id + ' · 3 颗', { visible: true, blendMode: 'Screen' });
+          const clipOther = makeLayer(924, '星点柔焦 · 色相饱和度', { kind: 'HueSaturation', isClippingMask: true, visible: true });
+          doc.layers = [clipOther, haloOther, otherStar, clipOwn, haloOwn, grp1, starlessLayer];
+          doc.activeLayers = [grp1];
+          const ctxCoexist = pick();
+          await scoped(ctxCoexist, 3, async () => {
+            assert.equal(haloOwn.visible, false, 'own halo hidden in preview');
+            assert.equal(clipOwn.visible, false, 'own clipped Hue/Sat hidden in preview');
+            assert.equal(haloOther.visible, true, 'coexisting sibling star scheme halo MUST stay visible in preview (P2 #1)');
+            assert.equal(clipOther.visible, true, 'coexisting sibling star scheme clipped Hue/Sat MUST stay visible in preview');
+          });
+          await bgRead(ctxCoexist, async () => {
+            assert.equal(haloOwn.visible, false, 'own halo hidden for pure bg read');
+            assert.equal(haloOther.visible, false, 'other scheme halo ALSO hidden for pure bg read');
+            assert.equal(clipOther.visible, false, 'other scheme clipped layer hidden for pure bg read');
+          });
+          assert.ok(haloOwn.visible && clipOwn.visible && haloOther.visible && clipOther.visible, 'all halos restored after preview & bg read');
+        }
+
+        // --- (4) P2 #3: Ignoring bright-floor warning on Step 3 (s3) MUST NOT bypass warning on Step 2 (s2) ---
+        {
+          doc.layers = [boostGrp, grp1, starlessLayer];
+          doc.activeLayers = [boostGrp];
+          boostGrp.visible = true; grp1.visible = true;
+          let verifiedFloorScopeIsolation = false;
+          api.floorScopeDialog = async (src, data) => {
+            data.diagnose = async (excludeBoost) => ({
+              suspect: true, reason: 'curves', p50: 0.28, p20: 0.25, bgFrac: 0.92,
+              scope: excludeBoost ? 's2' : 's3', layers: ['测试星层'], suspects: [],
+              summary: (excludeBoost ? '[s2]' : '[s3]') + '疑似缩星曲线提亮黑场', previewUrl: ''
+            });
+            const origLoad = data.load;
+            data.load = async (mode, allowBrightFloor, scope) => {
+              if (mode !== 'mask' && !allowBrightFloor) {
+                data.floorWarns[scope] = await data.diagnose(scope === 's2');
+                return data;
+              }
+              return origLoad(mode, allowBrightFloor, scope);
+            };
+            api.document = makeMockDocUI(async (nodes, wait) => {
+              await wait(); await wait();
+              // Step 3 shows s3 bright-floor warning
+              assert.equal(nodes.floorWarn.style.display, 'flex', 'Step 3 shows s3 bright-floor warning');
+              // User ignores warning ONLY on Step 3
+              nodes.floorContinue.click();
+              await wait(); await wait();
+              assert.equal(nodes.floorWarn.style.display, 'none', 'Step 3 warning dismissed after s3 floorContinue');
+              // Switch to Step 2 and confirm hiding old boostGrp -> s2 MUST still trigger its OWN bright-floor warning!
+              nodes.st2.click();
+              await wait(); await wait();
+              assert.equal(nodes.boostWarn.style.display, 'flex');
+              nodes.boostHideContinue.click();
+              await wait(); await wait();
+              assert.equal(nodes.floorWarn.style.display, 'flex', 'Ignoring s3 bright floor MUST NOT bypass s2 bright-floor warning (P2 #3)');
+              assert.equal(nodes.floorContinue.style.display, 'flex', 's2 must require its own explicit Continue confirmation');
+              assert.equal(nodes.apply.disabled, true, 's2 apply remains blocked until s2 is explicitly allowed');
+              verifiedFloorScopeIsolation = true;
+              nodes.cancel.click();
+            });
+            return realDialog(src, data);
+          };
+          vm.runInNewContext('unifiedDialog=floorScopeDialog;', api);
+          await starSoftCmd();
+          assert.equal(verifiedFloorScopeIsolation, true);
+        }
+
+        // --- (5) Pre-read 0ms visibility check for visible 柔焦层 / 柔光组 (组 1) + instant scan abort on tab switch ---
+        {
+          const haloCopy1 = makeLayer(931, '星点柔焦 · #' + grp1.id + ' · 72 颗 · PSF 星晕 拷贝', { visible: true, blendMode: 'Screen' });
+          const haloCopy2 = makeLayer(932, '星点柔焦 · #' + grp1.id + ' · 72 颗 · PSF 星晕 拷贝 2', { visible: true, blendMode: 'Screen' });
+          const haloFolder = makeLayer(933, '组 1', { kind: 'Group', visible: true, layers: [haloCopy2, haloCopy1] });
+          const haloFolderClip = makeLayer(934, '星点柔焦 · 色相饱和度 拷贝', { kind: 'HueSaturation', isClippingMask: true, visible: true });
+          const looseHalo = makeLayer(935, '星点柔焦 · #' + grp1.id + ' · 72 颗 · PSF 星晕', { visible: true, blendMode: 'Screen' });
+          const looseHaloClip = makeLayer(936, '星点柔焦 · 色相饱和度', { kind: 'HueSaturation', isClippingMask: true, visible: true });
+          const fgLand = makeLayer(937, '地景', { kind: 'Group', visible: true, layers: [makeLayer(938, '地景图层', { visible: true })] });
+
+          doc.layers = [fgLand, haloFolderClip, haloFolder, looseHaloClip, looseHalo, boostGrp, grp1, starlessLayer];
+          boostGrp.visible = true; grp1.visible = true; starlessLayer.visible = true;
+
+          // Selecting 组 1 directly, a layer inside 组 1, OR clipped layer above 组 1 must be rejected cleanly in 0ms!
+          doc.activeLayers = [haloFolder];
+          assert.throws(() => pick(), /柔焦输出组/);
+          doc.activeLayers = [haloCopy1];
+          assert.throws(() => pick(), /柔焦输出层/);
+          doc.activeLayers = [haloFolderClip];
+          assert.throws(() => pick(), /柔焦输出层/);
+          haloFolderClip.name = '自定义柔光饱和度';
+          assert.throws(() => pick(), /柔焦输出层的剪贴调整层/);
+          haloFolderClip.name = '星点柔焦 · 色相饱和度 拷贝';
+
+          // Opening from boostGrp with visible 组 1 + loose halo MUST show pre-read banner BEFORE ANY getPixels / getLayerMask call!
+          doc.activeLayers = [boostGrp];
+          const origGetPxPre = ps.imaging.getPixels;
+          const origGetMaskPre = ps.imaging.getLayerMask;
+          let pixelCalls = 0, maskCalls = 0;
+          ps.imaging.getPixels = async q => { pixelCalls++; return origGetPxPre(q); };
+          ps.imaging.getLayerMask = async q => { maskCalls++; return origGetMaskPre(q); };
+          try {
+            // (5A) Cancel before reading -> 0 pixel reads, 0 mask reads, visibility 100% untouched!
+            let verifiedZeroReadCancel = false;
+            api.haloPreCancelDialog = async (src, data) => {
+              assert.equal(src.visibleHalos.length, 2, 'detectContext must find both 组 1 and loose halo in 0ms');
+              api.document = makeMockDocUI(async (nodes, wait) => {
+                await wait(); await wait();
+                assert.equal(nodes.boostWarn.style.display, 'flex', 'pre-read banner must show immediately for visible 柔光组 / 柔焦层');
+                assert.ok(nodes.boostWarnTxt.textContent.includes('组 1'), 'banner must name 组 1');
+                assert.equal(nodes.haloKeepContinue.style.display, 'flex', 'Step 3 halo prompt exposes Keep Visible option');
+                assert.equal(nodes.apply.disabled, true, 'apply blocked before pre-read confirmation');
+                assert.equal(pixelCalls, 0, 'ZERO getPixels calls allowed before user confirms pre-read visibility!');
+                assert.equal(maskCalls, 0, 'ZERO getLayerMask calls allowed before user confirms pre-read visibility!');
+                verifiedZeroReadCancel = true;
+                nodes.boostCancel.click();
+              });
+              return realDialog(src, data);
+            };
+            vm.runInNewContext('unifiedDialog=haloPreCancelDialog;', api);
+            await starSoftCmd();
+            assert.equal(verifiedZeroReadCancel, true);
+            assert.equal(pixelCalls, 0);
+            assert.equal(haloFolder.visible, true);
+            assert.equal(looseHalo.visible, true);
+
+            // (5B) Click Hide & Continue -> hides 组 1 + clipped + looseHalo + clipped FIRST, then reads/scans, and restores on Cancel!
+            let verifiedHideThenScan = false;
+            api.haloPreHideDialog = async (src, data) => {
+              api.document = makeMockDocUI(async (nodes, wait) => {
+                await wait(); await wait();
+                assert.equal(pixelCalls, 0, 'still 0 reads before clicking Hide & Continue');
+                nodes.boostHideContinue.click();
+                await wait(); await wait(); await wait();
+                assert.equal(nodes.boostWarn.style.display, 'none', 'banner closes after Hide & Continue');
+                assert.equal(haloFolder.visible, false, '组 1 hidden before reading');
+                assert.equal(haloFolderClip.visible, false, 'clipped adjustment above 组 1 hidden');
+                assert.equal(looseHalo.visible, false, 'loose halo hidden before reading');
+                assert.equal(fgLand.visible, true, '地景 group MUST remain untouched!');
+                assert.ok(pixelCalls > 0, 'reading/scanning starts ONLY AFTER user confirms Hide & Continue');
+                verifiedHideThenScan = true;
+                nodes.cancel.click();
+              });
+              return realDialog(src, data);
+            };
+            vm.runInNewContext('unifiedDialog=haloPreHideDialog;', api);
+            await starSoftCmd();
+            assert.equal(verifiedHideThenScan, true);
+            assert.ok(haloFolder.visible && haloFolderClip.visible && looseHalo.visible, 'Cancel restores all halo/group visibilities');
+
+            // (5C) Named 「柔光组」 with renamed pixel copy inside: detected when visible, silent when eye is OFF!
+            const renamedSoftGrp = makeLayer(939, '柔光组', { kind: 'Group', visible: true, layers: [makeLayer(940, '柔光副本', { visible: true })] });
+            doc.layers = [fgLand, renamedSoftGrp, boostGrp, grp1, starlessLayer];
+            doc.activeLayers = [boostGrp];
+            assert.equal(pick().visibleHalos.some(l => l.id === renamedSoftGrp.id), true, 'Visible 柔光组 detected by name');
+            renamedSoftGrp.visible = false;
+            assert.equal(pick().visibleHalos.length, 0, 'Hidden 柔光组 triggers zero prompt');
+
+            // (5D) Step 3 apply non-destructively hides BOTH 组 1 (pure halo group) AND loose halo!
+            doc.layers = [fgLand, haloFolderClip, haloFolder, looseHaloClip, looseHalo, boostGrp, grp1, starlessLayer];
+            doc.activeLayers = [boostGrp];
+            haloFolder.visible = true; looseHalo.visible = true;
+            vm.runInNewContext('unifiedDialog=fakeClipHueDialog;', api);
+            await starSoftCmd();
+            assert.equal(haloFolder.visible, false, 'Step 3 apply must auto-hide pure halo group 组 1');
+            assert.equal(looseHalo.visible, false, 'Step 3 apply must auto-hide loose halo');
+            assert.equal(fgLand.visible, true, 'Step 3 apply must NOT hide 地景 group');
+
+            // (5E) Mid-scan tab switch from Step 3 -> Step 2 immediately aborts Step 3 scan & shows #boostWarn without waiting!
+            doc.layers = [boostGrp, grp1, starlessLayer];
+            doc.activeLayers = [boostGrp];
+            let slowTileCount = 0;
+            ps.imaging.getPixels = async q => {
+              if (!q.targetSize && q.sourceBounds && q.sourceBounds.width >= 512) {
+                slowTileCount++;
+                await new Promise(r => setTimeout(r, 35));
+              }
+              return origGetPxPre(q);
+            };
+            let verifiedMidScanAbort = false;
+            api.midScanSwitchDialog = async (src, data) => {
+              api.document = makeMockDocUI(async (nodes, wait) => {
+                await new Promise(r => setTimeout(r, 15));
+                nodes.st2.click(); // switch to Step 2 immediately while Step 3 is mid-scan!
+                assert.equal(nodes.boostWarn.style.display, 'flex', 'Step 2 banner shows synchronously at 0ms on tab click');
+                await wait(); await wait();
+                assert.equal(nodes.boostWarn.style.display, 'flex', 'Step 2 banner stays visible after aborting Step 3 scan');
+                assert.equal(nodes.apply.disabled, true, 'Step 2 apply stays blocked until user confirms');
+                assert.equal(data.scopes.s3.loaded, false, 'aborted Step 3 scan must not mark s3 loaded');
+                verifiedMidScanAbort = true;
+                nodes.boostCancel.click();
+              });
+              return realDialog(src, data);
+            };
+            vm.runInNewContext('unifiedDialog=midScanSwitchDialog;', api);
+            await starSoftCmd();
+            assert.equal(verifiedMidScanAbort, true);
+          } finally {
+            ps.imaging.getPixels = origGetPxPre;
+            ps.imaging.getLayerMask = origGetMaskPre;
+          }
+        }
+
+        // --- (6) Step 3 live Boost Group toggle & hidden boost re-enable (Cancel restores, Apply commits atomically) ---
+        {
+          const origGetMask6 = ps.imaging.getLayerMask;
+          ps.imaging.getLayerMask = async ({ sourceBounds: b }) => {
+            const a = new Uint8Array(b.width * b.height);
+            a.fill(255);
+            return { sourceBounds: b, imageData: { width: b.width, height: b.height, components: 1, componentSize: 8, async getData() { return a; }, dispose() {} } };
+          };
+          try {
+          // (6A) Open with hidden boostGrp -> Step 3 shows "强化组已关闭" + [重新开启强化组] -> re-enable -> Cancel restores hidden!
+          boostGrp.visible = false;
+          doc.layers = [boostGrp, grp1, starlessLayer];
+          doc.activeLayers = [grp1];
+          let verifiedHiddenReenableCancel = false;
+          api.s3HiddenReenableCancel = async (src, data) => {
+            assert.equal(src.boostGroup, null, 'hidden boostGrp starts detached');
+            assert.equal(src.hiddenBoostGroup.id, boostGrp.id, 'attachBoost records hiddenBoostGroup');
+            api.document = makeMockDocUI(async (nodes, wait) => {
+              await wait(); await wait();
+              nodes.st3.click();
+              await wait(); await wait();
+              assert.equal(nodes.s3BoostBox.style.display, 'block', 'Step 3 shows boost status box for hidden boostGrp');
+              assert.equal(nodes.s3BoostToggle.textContent, '重新开启强化组');
+              assert.equal(nodes.followBox.style.display, 'none', 'followBox hidden while boostGrp is off');
+              assert.equal(boostGrp.visible, false);
+              // One-click re-enable inside Step 3
+              nodes.s3BoostToggle.click();
+              await wait(); await wait(); await wait();
+              assert.equal(nodes.s3BoostToggle.textContent, '临时关闭');
+              assert.equal(nodes.followBox.style.display, 'block', 'followBox re-appears when boostGrp is re-enabled');
+              assert.equal(boostGrp.visible, true, 'boostGrp turned back ON live on canvas');
+              assert.equal(data.scopes.s3.maskedLoaded || data.scopes.s3.loaded, true, 's3 boosted scope loaded');
+              verifiedHiddenReenableCancel = true;
+              nodes.cancel.click();
+            });
+            return realDialog(src, data);
+          };
+          vm.runInNewContext('unifiedDialog=s3HiddenReenableCancel;', api);
+          await starSoftCmd();
+          assert.equal(verifiedHiddenReenableCancel, true);
+          assert.equal(boostGrp.visible, false, 'Cancel restores original hidden state of boostGrp');
+
+          // (6B) Open with hidden boostGrp -> Step 3 -> click [重新开启强化组] -> Apply keeps boostGrp visible atomically!
+          boostGrp.visible = false;
+          doc.layers = [boostGrp, grp1, starlessLayer];
+          doc.activeLayers = [grp1];
+          api.s3HiddenReenableApply = async (src, data) => {
+            api.document = makeMockDocUI(async (nodes, wait) => {
+              await wait(); await wait();
+              nodes.st3.click();
+              await wait(); await wait();
+              nodes.s3BoostToggle.click();
+              await wait(); await wait(); await wait();
+              assert.equal(nodes.apply.disabled, false, 'Step 3 ready to apply after re-enabling boostGrp');
+              nodes.apply.click();
+            });
+            return realDialog(src, data);
+          };
+          vm.runInNewContext('unifiedDialog=s3HiddenReenableApply;', api);
+          await starSoftCmd();
+          assert.deepEqual(alerts, []);
+          assert.equal(boostGrp.visible, true, 'Applying Step 3 after re-enabling boostGrp persists boostGrp.visible = true atomically');
+          assert.ok(doc.layers.some(l => l.name.startsWith('星点柔焦 · #')), 'new halo generated cleanly above re-enabled boostGrp');
+
+          // (6C) Open with visible boostGrp -> toggle OFF then ON in Step 3 -> state & followBox stay in sync!
+          boostGrp.visible = true;
+          doc.layers = [boostGrp, grp1, starlessLayer];
+          doc.activeLayers = [boostGrp];
+          let verifiedLiveOffOn = false;
+          api.s3LiveToggleOffOn = async (src, data) => {
+            api.document = makeMockDocUI(async (nodes, wait) => {
+              await wait(); await wait();
+              assert.equal(nodes.s3BoostToggle.textContent, '临时关闭');
+              assert.equal(nodes.followBox.style.display, 'block');
+              nodes.s3BoostToggle.click();
+              await wait(); await wait(); await wait();
+              assert.equal(nodes.s3BoostToggle.textContent, '重新开启强化组');
+              assert.equal(nodes.followBox.style.display, 'none');
+              assert.equal(boostGrp.visible, false);
+              nodes.s3BoostToggle.click();
+              await wait(); await wait(); await wait();
+              assert.equal(nodes.s3BoostToggle.textContent, '临时关闭');
+              assert.equal(nodes.followBox.style.display, 'block');
+              assert.equal(boostGrp.visible, true);
+              verifiedLiveOffOn = true;
+              nodes.cancel.click();
+            });
+            return realDialog(src, data);
+          };
+          vm.runInNewContext('unifiedDialog=s3LiveToggleOffOn;', api);
+          await starSoftCmd();
+          assert.equal(verifiedLiveOffOn, true);
+          assert.equal(boostGrp.visible, true);
+
+          // (6D) Audit fixes: (a) withHiddenStars hides re-enabled boostCandidate inside addLayer even if src.boostGroup started null;
+          // (b) multiple visible boostGroups pick newest & hide ALL in withHiddenStars/withPreviewStack(step 2);
+          // (c) followBoostMask passes all stars cleanly when boostGroup has no user mask (hasUserMask === false).
+          const boostOld = makeLayer(941, '星点强化组 · 3层 · 滤色', { kind: 'Group', visible: true, layers: [] });
+          const boostNew = makeLayer(942, '星点强化组 · 7层 · 滤色', { kind: 'Group', visible: true, layers: [] });
+          doc.layers = [boostNew, boostOld, grp1, starlessLayer];
+          doc.activeLayers = [grp1];
+          const ctxMultiB = pick();
+          assert.equal(ctxMultiB.boostGroup.id, boostNew.id, 'attachBoost must prefer newest/topmost visible boostGroup');
+          assert.equal(ctxMultiB.allBoostGroups.length, 2, 'attachBoost must collect all stacked boostGroups');
+          await bgRead(ctxMultiB, async () => {
+            assert.equal(boostNew.visible, false, 'newest boostGroup hidden during bg read');
+            assert.equal(boostOld.visible, false, 'second visible boostGroup ALSO hidden during bg read');
+          });
+          assert.ok(boostNew.visible && boostOld.visible, 'both boostGroups restored after bg read');
+          await scoped(ctxMultiB, 2, async () => {
+            assert.equal(boostNew.visible, false);
+            assert.equal(boostOld.visible, false, 'Step 2 preview hides ALL visible boostGroups');
+          });
+          assert.ok(boostNew.visible && boostOld.visible);
+
+          // Unmasked boostGroup (getLayerMask throws & hasUserMask === false) must pass stars cleanly instead of crashing or zeroing out
+          const origBatchMask = ps.action.batchPlay;
+          const prevGetMask6 = ps.imaging.getLayerMask;
+          ps.imaging.getLayerMask = async () => { throw Error('No user mask on layer'); };
+          ps.action.batchPlay = async () => [{ hasUserMask: false }];
+          try {
+            const followFn = vm.runInNewContext('followBoostMask', api);
+            const sampleIn = [{ x: 254, y: 160, r: 5, p: 0.9, select: 1 }];
+            const outNoMask = await followFn(ctxMultiB, sampleIn, new Map());
+            assert.equal(outNoMask.length, 1, 'followBoostMask must pass all stars through when boostGroup has no user mask');
+          } finally {
+            ps.imaging.getLayerMask = prevGetMask6;
+            ps.action.batchPlay = origBatchMask;
+          }
+          } finally {
+            ps.imaging.getLayerMask = origGetMask6;
+          }
+        }
+      }
+
+      vm.runInNewContext('unifiedDialog=fakeClipHueDialog;', api);
     } finally {
       ps.action.batchPlay = origBatch;
     }
   }
 
-  console.log('PASS '+manifest.version+' · step3 mask-skip fast scan, fullScan switch, progress bar, atomic keys, composite bg preservation, dab-mask chain resilience, clipped-group select, CSS-smooth zoom, 4-point star icons, clipped Hue/Sat layer', at(254),at(1010),at(1038));
+  console.log('PASS '+manifest.version+' · step3 mask-skip fast scan, fullScan switch, progress bar, atomic keys, composite bg preservation, dab-mask chain resilience, clipped-group select, CSS-smooth zoom, 4-point star icons, clipped Hue/Sat layer, Plan B old-boost guard & P1/P2 scope isolation', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

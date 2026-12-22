@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Copyright (c) 2026 X2Ming
-// X_ming StarSoft 0.8.0 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.8.1 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
  function smooth(a,b,x){x=clip((x-a)/(b-a));return x*x*(3-2*x)}
+ function smoother(a,b,x){x=clip((x-a)/(b-a));return x*x*x*(x*(x*6-15)+10)}
+ const HALO_CUT=9.5;
+ // Ultra-silky C2 outer window: melts halo smoothly to 0 well before HALO_CUT even when stacked 4x in Screen mode.
+ function haloTaper(u){return (1-smoother(.46,1,u))*Math.exp(-1.75*Math.max(0,u-.38)**2)}
  function lumRGB(r,g,b){return .24*r+.52*g+.24*b}
  function rgbHueSat(r,g,b){
    const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;
@@ -479,54 +483,65 @@ const StarSoft = (()=>{
     let pre=(BY||hasField)?sampleBg(x,y,6,floor):{bg:0,ha:0};
     let minDiff=pre.bg>.15?.055:.09;
     if(peak-floor<minDiff)return;
-    // Flat-top saturated giant stars break S[k]===q ties at the bottom-right rim of the plateau;
-    // pre-center via bounded connected-component centroid on Y so giant cores stay concentric and single-peaked.
-    let plateau=false;
+    // Locate true unblurred peak within +-2px on Y, then compute a bounded 4-connected core centroid
+    // so nearby companion stars, coma tails, and asymmetric outer wings NEVER yank the star center off-axis!
     const si=T*w+X;
-    if(peak>=.45&&Math.max(S[si-2],S[si-2*w],S[si-2*w-2],S[si+2],S[si+2*w])>=peak-.025){
-      const hiThr=floor+.88*(peak-floor);
-      const radMax=64,side=2*radMax+1,xMin=Math.max(0,X-radMax),xMax=Math.min(w-1,X+radMax),yMin=Math.max(0,T-radMax),yMax=Math.min(h-1,T+radMax);
-      let sx=X,sy=T,bestY=Y[si];
-      if(bestY<hiThr){
-        for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
-          const ny=T+dy,nx=X+dx;
-          if(nx>=xMin&&nx<=xMax&&ny>=yMin&&ny<=yMax&&Y[ny*w+nx]>bestY){bestY=Y[ny*w+nx];sx=nx;sy=ny;}
+    const radMax=64,side=2*radMax+1,xMin=Math.max(0,X-radMax),xMax=Math.min(w-1,X+radMax),yMin=Math.max(0,T-radMax),yMax=Math.min(h-1,T+radMax);
+    let sx=X,sy=T,rawPeak=Y[si];
+    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+      const ny=T+dy,nx=X+dx;
+      if(nx>=xMin&&nx<=xMax&&ny>=yMin&&ny<=yMax&&Y[ny*w+nx]>rawPeak){rawPeak=Y[ny*w+nx];sx=nx;sy=ny;}
+    }
+    const isFlat=peak>=.45&&Math.max(S[si-2],S[si-2*w],S[si-2*w-2],S[si+2],S[si+2*w])>=peak-.025;
+    const coreThr=floor+(isFlat?.86:.46)*(rawPeak-floor);
+    const baseW=floor+(isFlat?.55:.34)*(rawPeak-floor);
+    let centered=false;
+    if(rawPeak-floor>=minDiff&&rawPeak>=coreThr){
+      const vis=new Uint8Array(side*side);
+      const qdx=new Int8Array(4600),qdy=new Int8Array(4600);
+      let qh=0,qt=0,sumX=0,sumY=0,sumW=0,overflow=false;
+      vis[(sy-T+radMax)*side+(sx-X+radMax)]=1;qdx[qt]=sx-X;qdy[qt++]=sy-T;
+      while(qh<qt&&!overflow){
+        const cx=X+qdx[qh],cy=T+qdy[qh++];
+        const ww=Math.max(1e-4,Y[cy*w+cx]-baseW);
+        sumX+=cx*ww;sumY+=cy*ww;sumW+=ww;
+        for(let d=0;d<4;d++){
+          const nx=cx+(d===0?1:d===1?-1:0),ny=cy+(d===2?1:d===3?-1:0);
+          if(nx<xMin||nx>xMax||ny<yMin||ny>yMax)continue;
+          const dx=nx-X,dy=ny-T,vi=(dy+radMax)*side+(dx+radMax);
+          if(vis[vi]||Y[ny*w+nx]<coreThr)continue;
+          if(qt>=4500){overflow=true;break;}
+          vis[vi]=1;qdx[qt]=dx;qdy[qt++]=dy;
         }
       }
-      if(bestY>=hiThr){
-        const vis=new Uint8Array(side*side);
-        const qdx=new Int8Array(4600),qdy=new Int8Array(4600);
-        let qh=0,qt=0,sumX=0,sumY=0,cnt=0,overflow=false;
-        vis[(sy-T+radMax)*side+(sx-X+radMax)]=1;qdx[qt]=sx-X;qdy[qt++]=sy-T;
-        while(qh<qt&&!overflow){
-          const cx=X+qdx[qh],cy=T+qdy[qh++];
-          sumX+=cx;sumY+=cy;cnt++;
-          for(let d=0;d<4;d++){
-            const nx=cx+(d===0?1:d===1?-1:0),ny=cy+(d===2?1:d===3?-1:0);
-            if(nx<xMin||nx>xMax||ny<yMin||ny>yMax)continue;
-            const dx=nx-X,dy=ny-T,vi=(dy+radMax)*side+(dx+radMax);
-            if(vis[vi]||Y[ny*w+nx]<hiThr)continue;
-            if(qt>=4500){overflow=true;break;}
-            vis[vi]=1;qdx[qt]=dx;qdy[qt++]=dy;
-          }
+      if(overflow)return;
+      if(qt>=4&&sumW>0){
+        x=refX=sumX/sumW;y=refY=sumY/sumW;
+        // Second-pass Gaussian-tapered polish strictly over the SAME connected core island (0% companion pull).
+        const sig2=Math.max(4,1.35*qt/Math.PI);
+        let u=0,v=0,sw=0;
+        for(let idx=0;idx<qt;idx++){
+          const cx=X+qdx[idx],cy=T+qdy[idx];
+          const d2=(cx-x)*(cx-x)+(cy-y)*(cy-y);
+          const ww=Math.max(1e-4,Y[cy*w+cx]-baseW)*Math.exp(-.5*d2/sig2);
+          u+=cx*ww;v+=cy*ww;sw+=ww;
         }
-        if(overflow)return;
-        if(cnt>=12){x=refX=sumX/cnt;y=refY=sumY/cnt;plateau=true;}
+        if(sw>0){x=u/sw;y=v/sw;centered=true;}
       }
     }
-    const ks=plateau?[7,11,16,20,28,38]:[7,11,16,20];
-    for(const k of ks){
-     let u=0,v=0,s=0;const a=Math.round(x),b=Math.round(y);
-     const low=floor+.36*(peak-floor);
-     for(let j=Math.max(0,b-k);j<=Math.min(h-1,b+k);j++)for(let i=Math.max(0,a-k);i<=Math.min(w-1,a+k);i++){
-      let d2=(i-x)**2+(j-y)**2;
-      if(d2>k*k)continue;
-      let ww=Y[j*w+i]-low;if(ww<=0)continue;
-      ww=Math.min(ww,.34)*(1-.52*d2/(k*k));u+=i*ww;v+=j*ww;s+=ww;
-     }
-     if(!s)return;
-     x=u/s;y=v/s;
-     if(k>=7&&med(x,y,k*.69)<floor+.31*(peak-floor))break;
+    if(!centered){
+      // Tight 4px fallback for ultra-compact sub-2px stars
+      const low=floor+.40*(rawPeak-floor);
+      for(let iter=0;iter<2;iter++){
+        let u=0,v=0,s=0;const a=Math.round(x),b=Math.round(y);
+        for(let j=Math.max(0,b-4);j<=Math.min(h-1,b+4);j++)for(let i=Math.max(0,a-4);i<=Math.min(w-1,a+4);i++){
+          const d2=(i-x)**2+(j-y)**2;if(d2>16)continue;
+          const ww=Y[j*w+i]-low;if(ww<=0)continue;
+          const g=ww*Math.exp(-.18*d2);u+=i*g;v+=j*g;s+=g;
+        }
+        if(!s)return;
+        x=u/s;y=v/s;
+      }
     }
     if(Math.hypot(x-refX,y-refY)>18||Math.min(x,y,w-1-x,h-1-y)<3)return;
     floor=med(x,y,42,-1,.18);
@@ -650,13 +665,14 @@ const StarSoft = (()=>{
    if(model==='multi')return .69*Math.exp(-.5*(x/1.02)**2)+.25*Math.exp(-.5*(x/1.98)**2)+.06*Math.exp(-.5*(x/3.32)**2);
    return Math.pow(1+(x/2.50)**2,-2.55);
  }
- function raw(t,range,model,innerHi=.98){
-    return smooth(.45,innerHi,t)*shape(t/range,model)*(1-smooth(5.2,6.2,t/range));
+ function raw(t,range,model,innerHi=.98,innerLo=.45){
+    return smooth(innerLo,innerHi,t)*shape(t/range,model)*haloTaper(t/(HALO_CUT*range));
  }
  function norm(range,model){
    if(model==='moffat')return 1;
    let a=0,b=0;
-   for(let i=1;i<=620;i++){
+   const steps=Math.round(HALO_CUT*100);
+   for(let i=1;i<=steps;i++){
      let r=i*.01*range;a+=r*raw(r,range,'moffat');b+=r*raw(r,range,model)
    }return a/Math.max(b,.001)
  }
@@ -745,10 +761,12 @@ const StarSoft = (()=>{
    const colorRiskRaw=clip(smooth(.06,.22,dLumColor)*.65+smooth(6,20,dHueRimEng)*.35+smooth(.10,.35,satRunaway)*.35);
    // Relative-Moffat cliff metric: natural unshrunk stars have rel165>=0.28 & rel200>=0.14 (-> cliffRaw≈0),
    // while curve-shrunk + boosted cliff stars drop to rel165<=0.12 & rel200<=0.03 (-> cliffRaw≈1).
-   const y095=ys[1]||0,y165=ys[4]||0,y200=ys[5]||0;
-   const rel165=y095>.05?y165/y095:1,rel200=y095>.05?y200/y095:1;
+   // Use max(ys[0], ys[1]) so ultra-steep small stars whose 0.95r ring already plunged still report true cliffRaw.
+   const y075=ys[0]||0,y095=ys[1]||0,y165=ys[4]||0,y200=ys[5]||0;
+   const yRef=Math.max(y075,y095);
+   const rel165=yRef>.05?y165/yRef:1,rel200=yRef>.05?y200/yRef:1;
    const steep165=1-smooth(.10,.27,rel165),steep200=1-smooth(.025,.135,rel200);
-   const cliffRaw=clip((.55*steep165+.45*steep200)*smooth(.12,.35,y095));
+   const cliffRaw=clip((.55*steep165+.45*steep200)*smooth(.12,.35,yRef));
    return {rimColor,cliffRaw,colorRiskRaw,dHueRimEng,dLumColor,satRunaway};
  }
  function evalBgBounds(star,docW,docH){
@@ -929,10 +947,15 @@ const StarSoft = (()=>{
    }
    const allStars=Boolean(opt.repairAll);
    const sizeFactor=allStars?1:smooth(5.2,12.5,s.r);
-   const bridgeScale=allStars?(.50+.50*smooth(2.6,9.5,s.r)):1;
    const bgSizeFactor=allStars?smooth(4.5,9.8,s.r):smooth(5.5,12.5,s.r);
-   const cliffW=clip(sizeFactor*(s.repair.cliffRaw||0)*bridgeScale);
-   const colorW=clip(sizeFactor*(s.repair.colorRiskRaw||0));
+   // Auto-seal genuine steep shoulder cliffs (including curve-shrunk + boosted small stars) with zero extra bg reads,
+   // while leaving natural smooth stars (cliffRaw < 0.20, colorRiskRaw < 0.20) completely untouched.
+   const cRaw=s.repair.cliffRaw||0,cRisk=s.repair.colorRiskRaw||0;
+   const smallCliff=Math.max(cRaw,.55*smooth(.42,.78,cRisk));
+   const cliffSize=Math.max(sizeFactor,smooth(.22,.52,smallCliff));
+   const cliffW=clip(cliffSize*smallCliff);
+   const colSize=allStars?1:Math.max(sizeFactor,.72*smooth(.28,.60,smallCliff)*smooth(.50,.82,cRisk));
+   const colorW=clip(colSize*cRisk);
    const bgEv=s.bgEval||null;
    const bgScale=bgEv?bgSizeFactor*(bgEv.bgUniform===undefined?1:bgEv.bgUniform):0;
    const moatW=bgEv?clip(bgScale*smooth(.0045,.015,bgEv.maxNegAny||0)):0;
@@ -968,7 +991,7 @@ const StarSoft = (()=>{
    const bm=opt.blendMode||'screen',isAdd=bm==='linearDodge';
    if(amount<=0)return {rgb,touched:false};
    for(const s of stars){
-     const range=(opt.range||1)*(s.rangeScale||1),R=6.2*range*s.r;
+     const range=(opt.range||1)*(s.rangeScale||1),R=HALO_CUT*range*s.r;
      const u=s.x-x,v=s.y-y;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
      const ev=opt.repairHalo?evaluateStarRepair(s,opt):null;
@@ -981,28 +1004,41 @@ const StarSoft = (()=>{
      const keep=s.haKeep===undefined?1-clip(s.ha||0):s.haKeep;
      const extBase=adaptive?(1-.45*smooth(.06,.28,s.ext||0)):(1-.84*smooth(.032,.225,s.ext||0));
      const extAtten=useRep?(extBase+(1-extBase)*.45*cliffW):extBase;
-     // Compress drive BEFORE multiplying the radial profile so high strength stays steep, luminous, and free of flat rings.
-     const drive=amount*.20*s.select*(s.haloGain||1)*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
+     // Component 1: exact crisp PSF optics up to ~260% (preserving PSF FWHM advantage over Classic);
+     // Component 2: Lee-Soft wide scattering wing opening smoothly across 260%..1000% with C2 HALO_CUT=9.5 taper.
+     const factor=s.select*(s.haloGain||1)*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
+     const drive=amount*.20*factor;
      if(!(drive>0)||!(peak>0))continue;
      const hiAmt=smooth(.28,1.15,drive);
      const knee=lock?.25:.31,span=lock?.33:.40;
      const effAmp=(drive<=knee?drive:knee+span*(1-Math.exp(-(drive-knee)/span)))*peak;
-     const coreIn=lock?(.52-.06*cliffW):.40;
-     const coreOut=lock?((1.24+.34*hiAmt)*(1-.26*cliffW)):(.90+.28*hiAmt);
+     const hiOver=Math.max(0,amount-2.6)*.20*factor;
+     const wideAmp=(lock?.42:.46)*(1-Math.exp(-hiOver/.80))*peak;
+     // Steep cliff stars complete halo ramp inside the bright saturated core (0.36..0.62r) so Screen(S,H) & 4x stacking have 0.0000 crack!
+     const coreIn=lock?(.52-.16*cliffW):.40;
+     const coreOutBase=lock?(1.24+.34*hiAmt):(.90+.28*hiAmt);
+     const coreOut=coreOutBase+cliffW*(.62-coreOutBase);
+     const wideOut=1.85+cliffW*(.75-1.85);
      const s1=2.10*range,s2=3.35*range,w2=.18+.06*hiAmt;
-     const lutLen=Math.ceil(6.2*range*64)+2;
+     const sWide=(3.40+.75*smooth(2.6,10,amount))*range;
+     const lutLen=Math.ceil(HALO_CUT*range*64)+2;
      if(!useRep){
        const color=s.color.map(c=>1-tint*(1-c));
-       // Crisp steep Moffat optics (~15:1 near/far ratio): melts star edge smoothly without muddy gray fog or black gaps.
+       // Crisp steep Moffat optics + optional high-strength wide scattering wing, melted smoothly to 0 by HALO_CUT=9.5.
        const lut=new Float32Array(lutLen);
        for(let k=0;k<lutLen;k++){
          const t=k/64;
          if(t<=coreIn)continue;
          const p1=Math.pow(1+(t/s1)*(t/s1),-2.75);
-         const p2=Math.pow(1+(t/s2)*(t/s2),-2.05);
+         const p2=Math.pow(1+(t/s2)*(t/s2),-2.10);
          const prof=(1-w2)*p1+w2*p2;
-         const taper=1-smooth(.75,1,t/(6.2*range));
-         lut[k]=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
+         const taper=haloTaper(t/(HALO_CUT*range));
+         const hBase=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
+         if(wideAmp>0){
+           const pW=Math.pow(1+(t/sWide)*(t/sWide),-2.05);
+           const hWide=wideAmp*pW*smooth(coreIn,wideOut,t)*taper;
+           lut[k]=1-(1-hBase)*(1-hWide);
+         }else lut[k]=hBase;
        }
        for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
          const dy2=(j-v)*(j-v);
@@ -1017,7 +1053,7 @@ const StarSoft = (()=>{
      }else{
        const {cNear,cFar}=repairColorPair(s,tint,ev);
        const bridgeAmp=cliffW*Math.min(isAdd?.16:.24,effAmp*(isAdd?.32:.42));
-       const bridgeSig=1.28*Math.pow(range,.35);
+       const bridgeSig=1.25*Math.pow(range,.35);
        const bgEv=s.bgEval||null;
        const bgRef=bgEv&&bgEv.bgRef?bgEv.bgRef:[.3,.3,.3];
        const moatW=ev.moatW*smooth(.15,.90,amount);
@@ -1028,11 +1064,12 @@ const StarSoft = (()=>{
          const t=k/64;
          if(t<=coreIn)continue;
          const p1=Math.pow(1+(t/s1)*(t/s1),-2.75);
-         const p2=Math.pow(1+(t/s2)*(t/s2),-2.05);
+         const p2=Math.pow(1+(t/s2)*(t/s2),-2.10);
          const prof=(1-w2)*p1+w2*p2;
-         const taper=1-smooth(.75,1,t/(6.2*range));
-         const baseGain=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
-         const brGate=cliffW>0?(smooth(.68,1.08,t)*Math.exp(-.5*(Math.max(0,t-.85)/bridgeSig)**2)*taper):0;
+         const taper=haloTaper(t/(HALO_CUT*range));
+         const hBase=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
+         const baseGain=wideAmp>0?(1-(1-hBase)*(1-wideAmp*Math.pow(1+(t/sWide)*(t/sWide),-2.05)*smooth(coreIn,wideOut,t)*taper)):hBase;
+         const brGate=cliffW>0?(smooth(coreIn,.62,t)*Math.exp(-.5*(Math.max(0,t-.62)/bridgeSig)**2)*taper):0;
          const totalGain=baseGain+bridgeAmp*brGate;
          const colMix=smooth(1.25,2.80,t);
          let hr=totalGain*(cNear[0]+colMix*(cFar[0]-cNear[0]));
@@ -1073,11 +1110,13 @@ const StarSoft = (()=>{
        }
      }
    }
-   // Protect bright selected inner cores (<=0.82r) from neighbor halo spill without carving the 1.0r..1.4r shoulder.
+   // Protect bright selected inner cores from neighbor halo spill without carving cliff-repaired shoulders.
    for(const s of stars){
      const selW=clip(s.select===undefined?1:s.select);
      if(selW<=0)continue;
-     const u=s.x-x,v=s.y-y,r=s.r,inner=lock?.52:.40,outer=lock?.85:.64,R=r*outer;
+     const sEv=opt.repairHalo?evaluateStarRepair(s,opt):null;
+     const sCliff=sEv&&sEv.active?sEv.cliffW:0;
+     const u=s.x-x,v=s.y-y,r=s.r,inner=lock?(.52-.16*sCliff):.40,outer=lock?(.74-.22*sCliff):.58,R=r*outer;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
        for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
@@ -1107,7 +1146,7 @@ const StarSoft = (()=>{
    let touched=false;
    for(const s of stars){
      const range=baseRange*(s.rangeScale===undefined?1:s.rangeScale);
-     const r=s.r,R=r*range*6.2;
+     const r=s.r,R=r*range*HALO_CUT;
      const u=s.x-x,v=s.y-y;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
      const ev=options.repairHalo?evaluateStarRepair(s,options):null;
@@ -1121,20 +1160,21 @@ const StarSoft = (()=>{
      const extAtten=useRep?(extBase+(1-extBase)*.55*cliffW):extBase;
      const a=amount*.16*k*s.select*(s.haloGain||1)*s.reliability*(.58+.42*pUse)*gUse*haKeep*extAtten;
      if(a<=0)continue;
-     // Compress the amplitude before shaping the wing. A second, widening
-     // inner gate can leave a visible rim, especially with linear dodge.
-     const knee=add?.18:.38,span=add?.25:.40;
+     // Wide-headroom optical compression (0..1000%) with crack-free inner shoulder for steep shrunk/boosted stars.
+     const knee=add?.18:.38,span=add?.36:.58;
      const amplitude=a<=knee?a:knee+span*(1-Math.exp(-(a-knee)/span));
-     const innerHi=(add?1.02+.17*smooth(.20,.66,amplitude):.98+.62*smooth(.38,1.40,a))*(1-.28*cliffW);
-     const coreEnd=.72;
-     coreMeta.push({s,coreEnd});
+     const innerBase=add?(1.02+.22*smooth(.20,.75,amplitude)):(.98+.72*smooth(.38,1.45,a));
+     const coreIn=.45-.10*cliffW;
+     const innerHi=innerBase+cliffW*(.62-innerBase);
+     const coreEnd=.72-.18*cliffW;
+     coreMeta.push({s,coreIn,coreEnd});
      if(!useRep){
        for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
         let yy=(j-v)*(j-v);
         for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
          let d2=(i-u)*(i-u)+yy;
          if(d2>R*R||d2<.2025*r*r)continue;
-         const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
+         const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*haloTaper(t/(HALO_CUT*range)));
          if(z<.5/65535)continue;
          let b=(i+w*j)*3;touched=true;
          const gain=z;
@@ -1147,21 +1187,21 @@ const StarSoft = (()=>{
      }else{
        const {cNear,cFar}=repairColorPair(s,tint,ev);
        const bridgeAmp=cliffW*Math.min(add?.15:.24,amplitude*(add?.34:.45));
-       const bridgeSig=1.32*Math.pow(range,.35);
+       const bridgeSig=1.28*Math.pow(range,.35);
        const bgEv=s.bgEval||null;
        const bgRef=bgEv&&bgEv.bgRef?bgEv.bgRef:[.3,.3,.3];
        const moatW=ev.moatW*smooth(.15,.90,amount);
        const posW=ev.posW;
        const moatCap=bm==='dodge'?.04:.065;
        const far=options.far||0;
-       const lutLen=Math.ceil(6.2*range*64)+2;
+       const lutLen=Math.ceil(HALO_CUT*range*64)+2;
        const lutR=new Float32Array(lutLen),lutG=new Float32Array(lutLen),lutB=new Float32Array(lutLen);
        for(let ki=0;ki<lutLen;ki++){
          const t=ki/64;
-         if(t<=.45)continue;
-         const taper=1-smooth(5.2,6.2,t/range);
-         const baseGain=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*taper);
-         const brGate=cliffW>0?(smooth(.68,1.08,t)*Math.exp(-.5*(Math.max(0,t-.85)/bridgeSig)**2)*taper):0;
+         if(t<=coreIn)continue;
+         const taper=haloTaper(t/(HALO_CUT*range));
+         const baseGain=amplitude*((1-far)*raw(t,range,model,innerHi,coreIn)+far*.38*raw(t,range*1.85,model,innerHi,coreIn)*taper);
+         const brGate=cliffW>0?(smooth(coreIn,.62,t)*Math.exp(-.5*(Math.max(0,t-.62)/bridgeSig)**2)*taper):0;
          const totalGain=baseGain+bridgeAmp*brGate;
          const colMix=smooth(1.25,2.80,t);
          let hr=totalGain*(cNear[0]+colMix*(cFar[0]-cNear[0]));
@@ -1187,11 +1227,12 @@ const StarSoft = (()=>{
          }
          lutR[ki]=clip(hr);lutG[ki]=clip(hg);lutB[ki]=clip(hb);
        }
+       const minD2=coreIn*coreIn*r*r;
        for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
          const dy2=(j-v)*(j-v);
          for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
            const d2=(i-u)*(i-u)+dy2;
-           if(d2>=R*R||d2<.2025*r*r)continue;
+           if(d2>=R*R||d2<minD2)continue;
            const tf=Math.sqrt(d2)/r*64,ki=Math.floor(tf),fr=tf-ki;
            const vr=lutR[ki]+fr*(lutR[ki+1]-lutR[ki]);
            const vg=lutG[ki]+fr*(lutG[ki+1]-lutG[ki]);
@@ -1205,11 +1246,11 @@ const StarSoft = (()=>{
        }
      }
    }
-   if(touched)for(const {s,coreEnd} of coreMeta){
+   if(touched)for(const {s,coreIn,coreEnd} of coreMeta){
      let r=coreEnd*s.r,u=s.x-x,v=s.y-y;
      if(u+r<0||v+r<0||u-r>=w||v-r>=h)continue;
      for(let j=Math.max(0,Math.ceil(v-r));j<=Math.min(h-1,v+r);j++)for(let i=Math.max(0,Math.ceil(u-r));i<=Math.min(w-1,u+r);i++){
-       const z=smooth(.45,coreEnd,Math.hypot(i-u,j-v)/s.r);
+       const z=smooth(coreIn,coreEnd,Math.hypot(i-u,j-v)/s.r);
        if(z<1)for(let c=0,b=(j*w+i)*3;c<3;c++)acc[b+c]*=1-clip(s.select===undefined?1:s.select)*(1-z);
      }
    }
@@ -1266,7 +1307,9 @@ const StarSoft = (()=>{
           const d=Math.hypot(i-u,j-v);
           if(d>=R)continue;
           const p=j*box.w+i;
-          const val=it.weight*(1-smooth(0,1,d/R));
+          // Silky C2 Gaussian * cubic window (PS 0%-hardness soft airbrush): zero hard edge even under 5x-7x layer stacking.
+          const q=d/R,ww=1-q*q;
+          const val=it.weight*Math.exp(-2.8*q*q)*ww*ww*ww;
           if(val>out[p])out[p]=val;
         }
       }
@@ -1371,7 +1414,7 @@ const StarSoft = (()=>{
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
  return {
-   protectRGB,boostPixels,corePad,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
+   protectRGB,boostPixels,corePad,HALO_CUT,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,differenceTile,
    resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,
    evalBgBounds,measureStarBgResidual,evaluateStarRepair,floorProbeBoxes,analyzeStarFloor,paint,tiles,bounds,
