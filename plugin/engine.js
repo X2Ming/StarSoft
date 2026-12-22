@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Copyright (c) 2026 X2Ming
-// X_ming StarSoft 0.7.3 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft 0.8.0 · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
  function smooth(a,b,x){x=clip((x-a)/(b-a));return x*x*(3-2*x)}
+ function lumRGB(r,g,b){return .24*r+.52*g+.24*b}
+ function rgbHueSat(r,g,b){
+   const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;
+   let h=0;
+   if(d>1e-6){
+     if(mx===r)h=60*(((g-b)/d)%6);
+     else if(mx===g)h=60*((b-r)/d+2);
+     else h=60*((r-g)/d+4);
+     if(h<0)h+=360;
+   }
+   return {h,s:mx>1e-6?d/mx:0,v:mx};
+ }
+ function hueDelta(h1,h2){const d=Math.abs(h1-h2)%360;return d>180?360-d:d}
+ function medQ(arr,q=.5){if(!arr.length)return 0;arr.sort((a,b)=>a-b);return arr[Math.min(arr.length-1,Math.floor(arr.length*q))]}
  const angles=Array.from({length:24},(_,i)=>[Math.cos((i+.33)*Math.PI/12),Math.sin((i+.33)*Math.PI/12)]);
+ const angles16=Array.from({length:16},(_,i)=>[Math.cos((i+.25)*Math.PI/8),Math.sin((i+.25)*Math.PI/8)]);
  const pad=128;
 
  // Preset baselines: 'auto' derives black/white dynamically from the photo's own sky distribution.
@@ -560,13 +575,16 @@ const StarSoft = (()=>{
       const k=smooth(.025,.20,hi)*(1-smooth(.74,.98,hi));
       for(let c=0;c<3;c++)rgbSum[c]+=k*z[c]/hi;weight+=k;
     }
-    let color=weight>.05?rgbSum.map(val=>.12+.88*val/weight):[1,1,1];
-    const mx=Math.max(...color);color=color.map(c=>clip(c/mx));
+    // Pure sampled star chromaticity without forced white floor (tint=100% adds zero white).
+    let color=weight>.05?rgbSum.map(val=>val/weight):[1,1,1];
+    const mx=Math.max(...color,1e-6);color=color.map(c=>clip(c/mx));
     const chroma=1-Math.min(...color);
     const reliability=weight>.05?.62+.38*smooth(.025,.32,chroma):(p>.65||maxHi>.94?.68:.38);
     const sel=selBuf?selBuf[Math.round(y)*w+Math.round(x)]/255:1;
     const wingSamples=[med(x,y,r*1.5,-1,.35),qAt(s1,.35),qAt(s2,.35)].map(v=>clip((v-far)/Math.max(p,.12)));
-    stars.push({x:left+x,y:top+y,r,p,score,flux,ecc,snr,fwhm,floor,ext,wingSamples,color,reliability,bg,ha,bgGrad:0,crowd,sel})
+    const farC=[med(x,y,rFar,0,.18),med(x,y,rFar,1,.18),med(x,y,rFar,2,.18)];
+    const repair=measureStarShoulder(rgb,w,h,x,y,r,farC,color);
+    stars.push({x:left+x,y:top+y,r,p,score,flux,ecc,snr,fwhm,floor,ext,wingSamples,color,reliability,bg,ha,bgGrad:0,crowd,sel,repair})
   }
   const y0=Math.max(5,box.y-top),y1=Math.min(h-5,box.y+box.h-top);
   const x0=Math.max(5,box.x-left),x1=Math.min(w-5,box.x+box.w-left);
@@ -658,49 +676,400 @@ const StarSoft = (()=>{
    }
    return beta
  }
+ // ---------- Automatic Star Transition & Color Discontinuity Evaluator ----------
+ // Measures visible shoulder chromaticity vs curve-crushed outer rim & relative-Moffat shoulder cliff on starRgb.
+ function measureStarShoulder(rgb,w,h,cx,cy,r,farC,engColor){
+   const bands=[[.65,.85],[.85,1.05],[1.05,1.25],[1.25,1.50],[1.50,1.80],[1.80,2.20],[2.20,2.75]];
+   const ys=[];
+   let sumIn=[0,0,0],wIn=0,sumOut=[0,0,0],wOut=0;
+   const small=r<5.5;
+   for(const [m0,m1] of bands){
+     const mMid=.5*(m0+m1);
+     const rs=[],gs=[],bs=[];
+     if(small){
+       const rad=mMid*r;
+       for(const a of angles16){
+         const fx=cx+rad*a[0],fy=cy+rad*a[1];
+         const x0=Math.floor(fx),y0=Math.floor(fy);
+         if(x0<0||y0<0||x0+1>=w||y0+1>=h)continue;
+         const tx=fx-x0,ty=fy-y0;
+         const j00=(y0*w+x0)*3,j10=j00+3,j01=j00+w*3,j11=j01+3;
+         const w00=(1-tx)*(1-ty),w10=tx*(1-ty),w01=(1-tx)*ty,w11=tx*ty;
+         rs.push(Math.max(0,(w00*rgb[j00]+w10*rgb[j10]+w01*rgb[j01]+w11*rgb[j11])/65535-farC[0]));
+         gs.push(Math.max(0,(w00*rgb[j00+1]+w10*rgb[j10+1]+w01*rgb[j01+1]+w11*rgb[j11+1])/65535-farC[1]));
+         bs.push(Math.max(0,(w00*rgb[j00+2]+w10*rgb[j10+2]+w01*rgb[j01+2]+w11*rgb[j11+2])/65535-farC[2]));
+       }
+     }else{
+       const r0=m0*r,r1=Math.max(r0+1.5,m1*r),r02=r0*r0,r12=r1*r1;
+       const x0=Math.max(0,Math.floor(cx-r1)),x1=Math.min(w-1,Math.ceil(cx+r1));
+       const y0=Math.max(0,Math.floor(cy-r1)),y1=Math.min(h-1,Math.ceil(cy+r1));
+       const stride=r1>30?3:(r1>16?2:1);
+       for(let y=y0;y<=y1;y+=stride){
+         const dy2=(y-cy)*(y-cy);
+         for(let x=x0;x<=x1;x+=stride){
+           const d2=(x-cx)*(x-cx)+dy2;
+           if(d2<r02||d2>=r12)continue;
+           const j=(y*w+x)*3;
+           rs.push(Math.max(0,rgb[j]/65535-farC[0]));
+           gs.push(Math.max(0,rgb[j+1]/65535-farC[1]));
+           bs.push(Math.max(0,rgb[j+2]/65535-farC[2]));
+         }
+       }
+     }
+     const mr=medQ(rs,.5),mg=medQ(gs,.5),mb=medQ(bs,.5);
+     const my=lumRGB(mr,mg,mb),hi=Math.max(mr,mg,mb),mn=Math.min(mr,mg,mb);
+     ys.push(my);
+     // Visible colored rim right outside white core: dominant channel may approach 1.0 as long as min channel is unclipped.
+     if(hi>=.30&&mn<.88&&mMid<=1.45){
+       const k=smooth(.25,.65,hi)*(1-smooth(.62,.88,mn));
+       if(k>0){sumIn[0]+=k*mr/hi;sumIn[1]+=k*mg/hi;sumIn[2]+=k*mb/hi;wIn+=k;}
+     }
+     // Curve-crushed outer fringe.
+     if(hi>=.04&&hi<=.65&&mMid>=1.30){
+       const k=smooth(.03,.15,hi)*(1-smooth(.45,.70,hi));
+       if(k>0){sumOut[0]+=k*mr/hi;sumOut[1]+=k*mg/hi;sumOut[2]+=k*mb/hi;wOut+=k;}
+     }
+   }
+   let rimColor=wIn>.05?sumIn.map(v=>v/wIn):engColor.slice();
+   const rimMx=Math.max(...rimColor,1e-6);
+   rimColor=rimColor.map(v=>clip(v/rimMx));
+   let outColor=wOut>.05?sumOut.map(v=>v/wOut):engColor.slice();
+   const outMx=Math.max(...outColor,1e-6);
+   outColor=outColor.map(v=>clip(v/outMx));
+   const hsvRim=rgbHueSat(rimColor[0],rimColor[1],rimColor[2]);
+   const hsvEng=rgbHueSat(engColor[0],engColor[1],engColor[2]);
+   const hsvOut=rgbHueSat(outColor[0],outColor[1],outColor[2]);
+   const dHueRimEng=hueDelta(hsvRim.h,hsvEng.h);
+   const dLumColor=Math.max(0,lumRGB(rimColor[0],rimColor[1],rimColor[2])-lumRGB(engColor[0],engColor[1],engColor[2]));
+   const satRunaway=Math.max(0,hsvOut.s-hsvRim.s);
+   const colorRiskRaw=clip(smooth(.06,.22,dLumColor)*.65+smooth(6,20,dHueRimEng)*.35+smooth(.10,.35,satRunaway)*.35);
+   // Relative-Moffat cliff metric: natural unshrunk stars have rel165>=0.28 & rel200>=0.14 (-> cliffRaw≈0),
+   // while curve-shrunk + boosted cliff stars drop to rel165<=0.12 & rel200<=0.03 (-> cliffRaw≈1).
+   const y095=ys[1]||0,y165=ys[4]||0,y200=ys[5]||0;
+   const rel165=y095>.05?y165/y095:1,rel200=y095>.05?y200/y095:1;
+   const steep165=1-smooth(.10,.27,rel165),steep200=1-smooth(.025,.135,rel200);
+   const cliffRaw=clip((.55*steep165+.45*steep200)*smooth(.12,.35,y095));
+   return {rimColor,cliffRaw,colorRiskRaw,dHueRimEng,dLumColor,satRunaway};
+ }
+ function evalBgBounds(star,docW,docH){
+   const R=Math.min(188,Math.max(82,Math.ceil(6.4*star.r)));
+   const x=Math.max(0,Math.floor(star.x-R)),y=Math.max(0,Math.floor(star.y-R));
+   const x1=Math.min(docW,Math.ceil(star.x+R)+1),y1=Math.min(docH,Math.ceil(star.y+R)+1);
+   return {x,y,w:Math.max(1,x1-x),h:Math.max(1,y1-y)};
+ }
+ // 8-octant dense 2D background residual evaluator on PURE starless bgRgb (zero stars).
+ // Fits an outer linear sky plane to cancel Milky Way gradients, requires >=6/8 octant sign consistency,
+ // and gates by post-plane azimuthal uniformity so structured nebulae & dust knots never false-trigger.
+ function measureStarBgResidual(star,bgRgb,w,h,left=0,top=0){
+   const cx=star.x-left,cy=star.y-top,r=star.r;
+   const rOut1=Math.min(130,Math.max(48,4.2*r)),rOut2=Math.min(180,Math.max(76,6.2*r));
+   const rOut1_2=rOut1*rOut1,rOut2_2=rOut2*rOut2;
+   const octOuter=Array.from({length:8},()=>({r:[],g:[],b:[],sx:0,sy:0,n:0}));
+   {
+     const x0=Math.max(0,Math.floor(cx-rOut2)),x1=Math.min(w-1,Math.ceil(cx+rOut2));
+     const y0=Math.max(0,Math.floor(cy-rOut2)),y1=Math.min(h-1,Math.ceil(cy+rOut2));
+     const stride=rOut2>90?3:2;
+     for(let y=y0;y<=y1;y+=stride){
+       const dy=y-cy,dy2=dy*dy;
+       for(let x=x0;x<=x1;x+=stride){
+         const dx=x-cx,d2=dx*dx+dy2;
+         if(d2<rOut1_2||d2>=rOut2_2)continue;
+         let ang=Math.atan2(dy,dx);if(ang<0)ang+=Math.PI*2;
+         const o=octOuter[Math.min(7,Math.floor(ang/(Math.PI*2)*8))];
+         const j=(y*w+x)*3;
+         o.r.push(bgRgb[j]/65535);o.g.push(bgRgb[j+1]/65535);o.b.push(bgRgb[j+2]/65535);
+         o.sx+=dx;o.sy+=dy;o.n++;
+       }
+     }
+   }
+   const octPts=[],octOuterById=new Array(8).fill(null);
+   for(let oct=0;oct<8;oct++){
+     const o=octOuter[oct];
+     if(o.n>=10){
+       const pt={oct,dx:o.sx/o.n,dy:o.sy/o.n,rgb:[medQ(o.r,.5),medQ(o.g,.5),medQ(o.b,.5)]};
+       octPts.push(pt);octOuterById[oct]=pt.rgb;
+     }
+   }
+   if(octPts.length<5){
+     return {bgRef:[0,0,0],planeSpread:1,bgUniform:0,chUniform:[0,0,0],maxNegAny:0,maxPosAny:0,maxNegRGB:[0,0,0],maxPosRGB:[0,0,0],prof:[]};
+   }
+   const plane=[0,1,2].map(c=>{
+     let n=octPts.length,sx=0,sy=0,sz=0,sxx=0,syy=0,sxy=0,sxz=0,syz=0;
+     for(const p of octPts){
+       const z=p.rgb[c];
+       sx+=p.dx;sy+=p.dy;sz+=z;sxx+=p.dx*p.dx;syy+=p.dy*p.dy;sxy+=p.dx*p.dy;sxz+=p.dx*z;syz+=p.dy*z;
+     }
+     const M=[[n,sx,sy,sz],[sx,sxx,sxy,sxz],[sy,sxy,syy,syz]];
+     for(let i=0;i<3;i++){
+       let piv=i;for(let k=i+1;k<3;k++)if(Math.abs(M[k][i])>Math.abs(M[piv][i]))piv=k;
+       [M[i],M[piv]]=[M[piv],M[i]];
+       const div=Math.abs(M[i][i])>1e-12?M[i][i]:1e-12;
+       for(let j=i;j<4;j++)M[i][j]/=div;
+       for(let k=0;k<3;k++)if(k!==i){const f=M[k][i];for(let j=i;j<4;j++)M[k][j]-=f*M[i][j];}
+     }
+     return {a:M[0][3],gx:M[1][3],gy:M[2][3]};
+   });
+   // Measure per-channel post-plane outer octant deviation so asymmetric H-alpha clouds (strong R only) or dust knots never tilt the plane into fake moats.
+   const chSpread=[0,0,0];
+   for(const p of octPts){
+     for(let c=0;c<3;c++){
+       const err=Math.abs(p.rgb[c]-(plane[c].a+plane[c].gx*p.dx+plane[c].gy*p.dy));
+       if(err>chSpread[c])chSpread[c]=err;
+     }
+   }
+   const planeSpread=Math.max(chSpread[0],chSpread[1],chSpread[2]);
+   const chUniform=chSpread.map(sp=>1-smooth(.014,.036,sp));
+   const bgUniform=Math.min(chUniform[0],chUniform[1],chUniform[2]);
+   const bgBands=[[0,.75],[.75,1.25],[1.25,1.80],[1.80,2.45],[2.45,3.25],[3.25,4.15]];
+   const prof=[];
+   let maxNegAny=0,maxPosAny=0;
+   const maxNegRGB=[0,0,0],maxPosRGB=[0,0,0];
+   for(const [m0,m1] of bgBands){
+     const r0=m0*r,r1=Math.max(r0+4,m1*r),r02=r0*r0,r12=r1*r1;
+     const octs=Array.from({length:8},()=>({r:[],g:[],b:[],rawR:[],rawG:[],rawB:[]}));
+     const x0=Math.max(0,Math.floor(cx-r1)),x1=Math.min(w-1,Math.ceil(cx+r1));
+     const y0=Math.max(0,Math.floor(cy-r1)),y1=Math.min(h-1,Math.ceil(cy+r1));
+     const stride=r1>55?2:1;
+     for(let y=y0;y<=y1;y+=stride){
+       const dy=y-cy,dy2=dy*dy;
+       for(let x=x0;x<=x1;x+=stride){
+         const dx=x-cx,d2=dx*dx+dy2;
+         if(d2<r02||d2>=r12)continue;
+         let ang=Math.atan2(dy,dx);if(ang<0)ang+=Math.PI*2;
+         const o=octs[Math.min(7,Math.floor(ang/(Math.PI*2)*8))];
+         const j=(y*w+x)*3;
+         const br=bgRgb[j]/65535,bg=bgRgb[j+1]/65535,bb=bgRgb[j+2]/65535;
+         o.rawR.push(br);o.rawG.push(bg);o.rawB.push(bb);
+         o.r.push(br-(plane[0].a+plane[0].gx*dx+plane[0].gy*dy));
+         o.g.push(bg-(plane[1].a+plane[1].gx*dx+plane[1].gy*dy));
+         o.b.push(bb-(plane[2].a+plane[2].gx*dx+plane[2].gy*dy));
+       }
+     }
+     const dOct=[[],[],[],[]];
+     const rawOct=new Array(8).fill(null);
+     for(let oct=0;oct<8;oct++){
+       if(octs[oct].r.length>=4){
+         const dr=medQ(octs[oct].r,.5),dg=medQ(octs[oct].g,.5),db=medQ(octs[oct].b,.5);
+         dOct[0].push(dr);dOct[1].push(dg);dOct[2].push(db);dOct[3].push(lumRGB(dr,dg,db));
+         rawOct[oct]=[medQ(octs[oct].rawR,.5),medQ(octs[oct].rawG,.5),medQ(octs[oct].rawB,.5)];
+       }
+     }
+     // Opposite-octant pair differences cancel linear gradients independently per axis without cross-octant OLS leverage.
+     const pairStat=c=>{
+       const ps=[];
+       for(let k=0;k<4;k++){
+         const aIn=rawOct[k],bIn=rawOct[k+4],aOut=octOuterById[k],bOut=octOuterById[k+4];
+         if(aIn&&bIn&&aOut&&bOut)ps.push(.5*((aIn[c]-aOut[c])+(bIn[c]-bOut[c])));
+       }
+       if(ps.length<3)return {neg:0,pos:0};
+       ps.sort((a,b)=>a-b);
+       // Require >=3/4 opposite pairs to agree on sign (strict immunity to one-sided nebulae & dust lanes).
+       const neg=Math.max(0,-ps[ps.length-2]);
+       const pos=Math.max(0,ps[1]);
+       return {neg,pos};
+     };
+     const symStat=(arr,pair,uC)=>{
+       if(arr.length<6||uC<=0)return {med:0,negUse:0,posUse:0};
+       const sArr=arr.slice().sort((a,b)=>a-b),n=sArr.length;
+       const neg6=Math.max(0,-sArr[Math.min(n-1,Math.floor((n-1)*.72))]);
+       const pos6=Math.max(0,sArr[Math.max(0,Math.ceil((n-1)*.28))]);
+       // Opposite-sign veto: a true 360-deg circular SXT moat never coexists with a bright +15m nebula octant in the same ring (and vice versa).
+       const vetoNeg=1-smooth(.005,.014,Math.max(0,sArr[n-1]));
+       const vetoPos=1-smooth(.005,.014,Math.max(0,-sArr[0]));
+       const med=sArr[Math.floor(n/2)];
+       const nPlane=neg6>0?Math.min(Math.max(0,-med),neg6*1.35):0;
+       const pPlane=pos6>0?Math.min(Math.max(0,med),pos6*1.35):0;
+       const negUse=uC*vetoNeg*(pair?Math.min(nPlane,pair.neg*1.35):nPlane);
+       const posUse=uC*vetoPos*(pair?Math.min(pPlane,pair.pos*1.35):pPlane);
+       return {med,negUse,posUse};
+     };
+     const stR=symStat(dOct[0],pairStat(0),chUniform[0]);
+     const stG=symStat(dOct[1],pairStat(1),chUniform[1]);
+     const stB=symStat(dOct[2],pairStat(2),chUniform[2]);
+     const stY=symStat(dOct[3],null,bgUniform);
+     const mMid=.5*(m0+m1);
+     if(mMid>=1.0){
+       maxNegAny=Math.max(maxNegAny,stY.negUse,stR.negUse,stG.negUse,stB.negUse);
+       maxPosAny=Math.max(maxPosAny,stY.posUse,stR.posUse,stG.posUse,stB.posUse);
+       maxNegRGB[0]=Math.max(maxNegRGB[0],stR.negUse);
+       maxNegRGB[1]=Math.max(maxNegRGB[1],stG.negUse);
+       maxNegRGB[2]=Math.max(maxNegRGB[2],stB.negUse);
+       maxPosRGB[0]=Math.max(maxPosRGB[0],stR.posUse);
+       maxPosRGB[1]=Math.max(maxPosRGB[1],stG.posUse);
+       maxPosRGB[2]=Math.max(maxPosRGB[2],stB.posUse);
+     }
+     prof.push({m:mMid,negRGB:[stR.negUse,stG.negUse,stB.negUse],posRGB:[stR.posUse,stG.posUse,stB.posUse]});
+   }
+   return {
+     bgRef:[clip(plane[0].a),clip(plane[1].a),clip(plane[2].a)],
+     planeSpread,bgUniform,chUniform,maxNegAny,maxPosAny,maxNegRGB,maxPosRGB,prof
+   };
+ }
+ function sampleRadial3(prof,t,field){
+   if(!prof||!prof.length)return [0,0,0];
+   if(t<=prof[0].m)return prof[0][field];
+   const last=prof[prof.length-1];
+   if(t>=last.m){const fade=1-smooth(last.m,last.m+.9,t);return last[field].map(v=>v*fade);}
+   for(let i=0;i<prof.length-1;i++){
+     const a=prof[i],b=prof[i+1];
+     if(t>=a.m&&t<=b.m){
+       const u=(t-a.m)/Math.max(1e-6,b.m-a.m);
+       return [
+         a[field][0]+u*(b[field][0]-a[field][0]),
+         a[field][1]+u*(b[field][1]-a[field][1]),
+         a[field][2]+u*(b[field][2]-a[field][2])
+       ];
+     }
+   }
+   return [0,0,0];
+ }
+ function evaluateStarRepair(s,opt={}){
+   if(!opt||!opt.repairHalo||!s||!s.repair){
+     return {active:false,repairW:0,cliffW:0,colorW:0,moatW:0,posW:0,tags:[]};
+   }
+   const allStars=Boolean(opt.repairAll);
+   const sizeFactor=allStars?1:smooth(5.2,12.5,s.r);
+   const bridgeScale=allStars?(.50+.50*smooth(2.6,9.5,s.r)):1;
+   const bgSizeFactor=allStars?smooth(4.5,9.8,s.r):smooth(5.5,12.5,s.r);
+   const cliffW=clip(sizeFactor*(s.repair.cliffRaw||0)*bridgeScale);
+   const colorW=clip(sizeFactor*(s.repair.colorRiskRaw||0));
+   const bgEv=s.bgEval||null;
+   const bgScale=bgEv?bgSizeFactor*(bgEv.bgUniform===undefined?1:bgEv.bgUniform):0;
+   const moatW=bgEv?clip(bgScale*smooth(.0045,.015,bgEv.maxNegAny||0)):0;
+   const posW=bgEv?clip(bgScale*smooth(.006,.025,bgEv.maxPosAny||0)):0;
+   const repairW=clip(Math.max(cliffW,colorW,moatW,posW));
+   const active=repairW>.02;
+   const tags=[];
+   if(cliffW>=.20)tags.push('过渡');
+   if(colorW>=.18)tags.push('偏色');
+   if(moatW>=.20)tags.push('暗沟');
+   if(posW>=.20)tags.push('青斑');
+   return {active,repairW,cliffW,colorW,moatW,posW,tags};
+ }
+ function repairBlendDenom(bm,bgRefC){
+   if(bm==='linearDodge')return 1;
+   if(bm==='dodge')return Math.max(.35,bgRefC+.15);
+   if(bm==='lighten'||bm==='lighterColor')return 0;
+   return Math.max(.22,1-Math.min(.78,bgRefC));
+ }
+ function repairColorPair(s,tint,ev){
+   const cEng=s.color.map(c=>1-tint*(1-c));
+   if(!ev||ev.colorW<=.08||!s.repair||!s.repair.rimColor)return {cNear:cEng,cFar:cEng};
+   const cw=clip(ev.colorW*1.15);
+   const cRim=s.repair.rimColor.map(c=>1-tint*(1-c));
+   const cNear=[0,1,2].map(c=>cEng[c]+cw*(cRim[c]-cEng[c]));
+   const cFar=[0,1,2].map(c=>cEng[c]+(.72*cw)*(cRim[c]-cEng[c]));
+   return {cNear,cFar};
+ }
  function paintPSF(stars,{x,y,w,h},opt){
    const acc=new Float32Array(3*w*h),rgb=new Uint16Array(acc.length);
    const amount=opt.amount===undefined?1:opt.amount,tint=opt.tint===undefined?1:clip(opt.tint);
    const lock=opt.lockCore!==false,adaptive=opt.adaptive!==false;
+   const bm=opt.blendMode||'screen',isAdd=bm==='linearDodge';
    if(amount<=0)return {rgb,touched:false};
    for(const s of stars){
      const range=(opt.range||1)*(s.rangeScale||1),R=6.2*range*s.r;
      const u=s.x-x,v=s.y-y;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
+     const ev=opt.repairHalo?evaluateStarRepair(s,opt):null;
+     const useRep=Boolean(ev&&ev.active);
+     const cliffW=useRep?ev.cliffW:0;
      const beta=adaptive?fitWing(s):12;
      const adaptW=adaptive?(.20+.80*smooth(1.25,4.5,beta)):1;
      const peakBase=s.p;
      const peak=s.pEff===undefined?peakBase:Math.min(peakBase*1.32,s.pEff);
      const keep=s.haKeep===undefined?1-clip(s.ha||0):s.haKeep;
-     const extAtten=adaptive?(1-.45*smooth(.06,.28,s.ext||0)):(1-.84*smooth(.032,.225,s.ext||0));
+     const extBase=adaptive?(1-.45*smooth(.06,.28,s.ext||0)):(1-.84*smooth(.032,.225,s.ext||0));
+     const extAtten=useRep?(extBase+(1-extBase)*.45*cliffW):extBase;
      // Compress drive BEFORE multiplying the radial profile so high strength stays steep, luminous, and free of flat rings.
      const drive=amount*.20*s.select*(s.haloGain||1)*s.reliability*keep*(s.screenGain||1)*adaptW*extAtten;
      if(!(drive>0)||!(peak>0))continue;
      const hiAmt=smooth(.28,1.15,drive);
      const knee=lock?.25:.31,span=lock?.33:.40;
      const effAmp=(drive<=knee?drive:knee+span*(1-Math.exp(-(drive-knee)/span)))*peak;
-     const color=s.color.map(c=>1-tint*(1-c));
-     // Crisp steep Moffat optics (~15:1 near/far ratio): melts star edge smoothly without muddy gray fog or black gaps.
-     const coreIn=lock?.52:.40,coreOut=lock?(1.24+.34*hiAmt):(.90+.28*hiAmt);
+     const coreIn=lock?(.52-.06*cliffW):.40;
+     const coreOut=lock?((1.24+.34*hiAmt)*(1-.26*cliffW)):(.90+.28*hiAmt);
      const s1=2.10*range,s2=3.35*range,w2=.18+.06*hiAmt;
-     const lut=new Float32Array(Math.ceil(6.2*range*64)+2);
-     for(let k=0;k<lut.length;k++){
-       const t=k/64;
-       if(t<=coreIn)continue;
-       const p1=Math.pow(1+(t/s1)*(t/s1),-2.75);
-       const p2=Math.pow(1+(t/s2)*(t/s2),-2.05);
-       const prof=(1-w2)*p1+w2*p2;
-       const taper=1-smooth(.75,1,t/(6.2*range));
-       lut[k]=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
-     }
-     for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
-       const dy2=(j-v)*(j-v);
-       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
-         const d2=(i-u)*(i-u)+dy2;if(d2>=R*R)continue;
-         const t=Math.sqrt(d2)/s.r*64,k=Math.floor(t);
-         const gain=lut[k]+(t-k)*(lut[k+1]-lut[k]);
-         if(gain<=0)continue;
-         for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]+=(1-acc[b+c])*gain*color[c];
+     const lutLen=Math.ceil(6.2*range*64)+2;
+     if(!useRep){
+       const color=s.color.map(c=>1-tint*(1-c));
+       // Crisp steep Moffat optics (~15:1 near/far ratio): melts star edge smoothly without muddy gray fog or black gaps.
+       const lut=new Float32Array(lutLen);
+       for(let k=0;k<lutLen;k++){
+         const t=k/64;
+         if(t<=coreIn)continue;
+         const p1=Math.pow(1+(t/s1)*(t/s1),-2.75);
+         const p2=Math.pow(1+(t/s2)*(t/s2),-2.05);
+         const prof=(1-w2)*p1+w2*p2;
+         const taper=1-smooth(.75,1,t/(6.2*range));
+         lut[k]=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
+       }
+       for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+         const dy2=(j-v)*(j-v);
+         for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+           const d2=(i-u)*(i-u)+dy2;if(d2>=R*R)continue;
+           const t=Math.sqrt(d2)/s.r*64,k=Math.floor(t);
+           const gain=lut[k]+(t-k)*(lut[k+1]-lut[k]);
+           if(gain<=0)continue;
+           for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]+=(1-acc[b+c])*gain*color[c];
+         }
+       }
+     }else{
+       const {cNear,cFar}=repairColorPair(s,tint,ev);
+       const bridgeAmp=cliffW*Math.min(isAdd?.16:.24,effAmp*(isAdd?.32:.42));
+       const bridgeSig=1.28*Math.pow(range,.35);
+       const bgEv=s.bgEval||null;
+       const bgRef=bgEv&&bgEv.bgRef?bgEv.bgRef:[.3,.3,.3];
+       const moatW=ev.moatW*smooth(.15,.90,amount);
+       const posW=ev.posW;
+       const moatCap=bm==='dodge'?.04:.065;
+       const lutR=new Float32Array(lutLen),lutG=new Float32Array(lutLen),lutB=new Float32Array(lutLen);
+       for(let k=0;k<lutLen;k++){
+         const t=k/64;
+         if(t<=coreIn)continue;
+         const p1=Math.pow(1+(t/s1)*(t/s1),-2.75);
+         const p2=Math.pow(1+(t/s2)*(t/s2),-2.05);
+         const prof=(1-w2)*p1+w2*p2;
+         const taper=1-smooth(.75,1,t/(6.2*range));
+         const baseGain=effAmp*prof*smooth(coreIn,coreOut,t)*taper;
+         const brGate=cliffW>0?(smooth(.68,1.08,t)*Math.exp(-.5*(Math.max(0,t-.85)/bridgeSig)**2)*taper):0;
+         const totalGain=baseGain+bridgeAmp*brGate;
+         const colMix=smooth(1.25,2.80,t);
+         let hr=totalGain*(cNear[0]+colMix*(cFar[0]-cNear[0]));
+         let hg=totalGain*(cNear[1]+colMix*(cFar[1]-cNear[1]));
+         let hb=totalGain*(cNear[2]+colMix*(cFar[2]-cNear[2]));
+         if(bgEv&&(moatW>.05||posW>.05)&&t>=.75){
+           const gate=smooth(.75,1.25,t)*(1-smooth(3.6,4.8,t));
+           const d0=repairBlendDenom(bm,bgRef[0]),d1=repairBlendDenom(bm,bgRef[1]),d2=repairBlendDenom(bm,bgRef[2]);
+           if(d0>0){
+             if(moatW>.05){
+               const neg=sampleRadial3(bgEv.prof,t,'negRGB');
+               hr+=Math.min(moatCap,(neg[0]/d0)*moatW*gate);
+               hg+=Math.min(moatCap,(neg[1]/d1)*moatW*gate);
+               hb+=Math.min(moatCap,(neg[2]/d2)*moatW*gate);
+             }
+             if(posW>.05){
+               const pos=sampleRadial3(bgEv.prof,t,'posRGB');
+               hr=Math.max(0,hr-(pos[0]/d0)*posW*gate*.85);
+               hg=Math.max(0,hg-(pos[1]/d1)*posW*gate*.85);
+               hb=Math.max(0,hb-(pos[2]/d2)*posW*gate*.85);
+             }
+           }
+         }
+         lutR[k]=clip(hr);lutG[k]=clip(hg);lutB[k]=clip(hb);
+       }
+       for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+         const dy2=(j-v)*(j-v);
+         for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+           const d2=(i-u)*(i-u)+dy2;if(d2>=R*R)continue;
+           const tf=Math.sqrt(d2)/s.r*64,k=Math.floor(tf),fr=tf-k;
+           const vr=lutR[k]+fr*(lutR[k+1]-lutR[k]);
+           const vg=lutG[k]+fr*(lutG[k+1]-lutG[k]);
+           const vb=lutB[k]+fr*(lutB[k+1]-lutB[k]);
+           if(vr<=0&&vg<=0&&vb<=0)continue;
+           const b=3*(j*w+i);
+           acc[b]+=(1-acc[b])*vr;acc[b+1]+=(1-acc[b+1])*vg;acc[b+2]+=(1-acc[b+2])*vb;
+         }
        }
      }
    }
@@ -731,6 +1100,8 @@ const StarSoft = (()=>{
    if(options.model==='psf')return paintPSF(stars,box,options);
    const {x,y,w,h}=box;
    const amount=options.amount===undefined?1:options.amount,baseRange=options.range||1,model=options.model||'moffat';
+   const tint=options.tint===undefined?1:clip(options.tint);
+   const bm=options.blendMode||'screen',add=bm==='linearDodge';
    const acc=new Float32Array(3*w*h);
    const coreMeta=[];
    let touched=false;
@@ -739,34 +1110,99 @@ const StarSoft = (()=>{
      const r=s.r,R=r*range*6.2;
      const u=s.x-x,v=s.y-y;
      if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
+     const ev=options.repairHalo?evaluateStarRepair(s,options):null;
+     const useRep=Boolean(ev&&ev.active);
+     const cliffW=useRep?ev.cliffW:0;
      const k=norm(range,model);
      const pUse=s.pEff===undefined?s.p:s.pEff;
      const gUse=s.screenGain===undefined?1:s.screenGain;
      const haKeep=s.haKeep===undefined?(1-clip(s.ha||0)):s.haKeep;
-     const a=amount*.16*k*s.select*(s.haloGain||1)*s.reliability*(.58+.42*pUse)*gUse*haKeep*(1-.84*smooth(.032,.225,s.ext));
+     const extBase=1-.84*smooth(.032,.225,s.ext);
+     const extAtten=useRep?(extBase+(1-extBase)*.55*cliffW):extBase;
+     const a=amount*.16*k*s.select*(s.haloGain||1)*s.reliability*(.58+.42*pUse)*gUse*haKeep*extAtten;
      if(a<=0)continue;
      // Compress the amplitude before shaping the wing. A second, widening
      // inner gate can leave a visible rim, especially with linear dodge.
-     const add=options.blendMode==='linearDodge';
      const knee=add?.18:.38,span=add?.25:.40;
      const amplitude=a<=knee?a:knee+span*(1-Math.exp(-(a-knee)/span));
-     const innerHi=add?1.02+.17*smooth(.20,.66,amplitude):.98+.62*smooth(.38,1.40,a);
+     const innerHi=(add?1.02+.17*smooth(.20,.66,amplitude):.98+.62*smooth(.38,1.40,a))*(1-.28*cliffW);
      const coreEnd=.72;
      coreMeta.push({s,coreEnd});
-     for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
-      let yy=(j-v)*(j-v);
-      for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
-       let d2=(i-u)*(i-u)+yy;
-       if(d2>R*R||d2<.2025*r*r)continue;
-       const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
-       if(z<.5/65535)continue;
-       let b=(i+w*j)*3;touched=true;
-       const gain=z;
-       for(let c=0;c<3;c++){
-         const val=gain*(1-(1-s.color[c])*(options.tint===undefined?1:options.tint));
-         acc[b+c]=1-(1-acc[b+c])*(1-val);
+     if(!useRep){
+       for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+        let yy=(j-v)*(j-v);
+        for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+         let d2=(i-u)*(i-u)+yy;
+         if(d2>R*R||d2<.2025*r*r)continue;
+         const t=Math.sqrt(d2)/r,far=options.far||0,z=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*(1-smooth(5.2,6.2,t/range)));
+         if(z<.5/65535)continue;
+         let b=(i+w*j)*3;touched=true;
+         const gain=z;
+         for(let c=0;c<3;c++){
+           const val=gain*(1-(1-s.color[c])*tint);
+           acc[b+c]=1-(1-acc[b+c])*(1-val);
+         }
+        }
        }
-      }
+     }else{
+       const {cNear,cFar}=repairColorPair(s,tint,ev);
+       const bridgeAmp=cliffW*Math.min(add?.15:.24,amplitude*(add?.34:.45));
+       const bridgeSig=1.32*Math.pow(range,.35);
+       const bgEv=s.bgEval||null;
+       const bgRef=bgEv&&bgEv.bgRef?bgEv.bgRef:[.3,.3,.3];
+       const moatW=ev.moatW*smooth(.15,.90,amount);
+       const posW=ev.posW;
+       const moatCap=bm==='dodge'?.04:.065;
+       const far=options.far||0;
+       const lutLen=Math.ceil(6.2*range*64)+2;
+       const lutR=new Float32Array(lutLen),lutG=new Float32Array(lutLen),lutB=new Float32Array(lutLen);
+       for(let ki=0;ki<lutLen;ki++){
+         const t=ki/64;
+         if(t<=.45)continue;
+         const taper=1-smooth(5.2,6.2,t/range);
+         const baseGain=amplitude*((1-far)*raw(t,range,model,innerHi)+far*.38*raw(t,range*1.85,model,innerHi)*taper);
+         const brGate=cliffW>0?(smooth(.68,1.08,t)*Math.exp(-.5*(Math.max(0,t-.85)/bridgeSig)**2)*taper):0;
+         const totalGain=baseGain+bridgeAmp*brGate;
+         const colMix=smooth(1.25,2.80,t);
+         let hr=totalGain*(cNear[0]+colMix*(cFar[0]-cNear[0]));
+         let hg=totalGain*(cNear[1]+colMix*(cFar[1]-cNear[1]));
+         let hb=totalGain*(cNear[2]+colMix*(cFar[2]-cNear[2]));
+         if(bgEv&&(moatW>.05||posW>.05)&&t>=.75){
+           const gate=smooth(.75,1.25,t)*(1-smooth(3.6,4.8,t));
+           const d0=repairBlendDenom(bm,bgRef[0]),d1=repairBlendDenom(bm,bgRef[1]),d2=repairBlendDenom(bm,bgRef[2]);
+           if(d0>0){
+             if(moatW>.05){
+               const neg=sampleRadial3(bgEv.prof,t,'negRGB');
+               hr+=Math.min(moatCap,(neg[0]/d0)*moatW*gate);
+               hg+=Math.min(moatCap,(neg[1]/d1)*moatW*gate);
+               hb+=Math.min(moatCap,(neg[2]/d2)*moatW*gate);
+             }
+             if(posW>.05){
+               const pos=sampleRadial3(bgEv.prof,t,'posRGB');
+               hr=Math.max(0,hr-(pos[0]/d0)*posW*gate*.85);
+               hg=Math.max(0,hg-(pos[1]/d1)*posW*gate*.85);
+               hb=Math.max(0,hb-(pos[2]/d2)*posW*gate*.85);
+             }
+           }
+         }
+         lutR[ki]=clip(hr);lutG[ki]=clip(hg);lutB[ki]=clip(hb);
+       }
+       for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+         const dy2=(j-v)*(j-v);
+         for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+           const d2=(i-u)*(i-u)+dy2;
+           if(d2>=R*R||d2<.2025*r*r)continue;
+           const tf=Math.sqrt(d2)/r*64,ki=Math.floor(tf),fr=tf-ki;
+           const vr=lutR[ki]+fr*(lutR[ki+1]-lutR[ki]);
+           const vg=lutG[ki]+fr*(lutG[ki+1]-lutG[ki]);
+           const vb=lutB[ki]+fr*(lutB[ki+1]-lutB[ki]);
+           if(vr<.5/65535&&vg<.5/65535&&vb<.5/65535)continue;
+           const b=(i+w*j)*3;touched=true;
+           acc[b]=1-(1-acc[b])*(1-vr);
+           acc[b+1]=1-(1-acc[b+1])*(1-vg);
+           acc[b+2]=1-(1-acc[b+2])*(1-vb);
+         }
+       }
      }
    }
    if(touched)for(const {s,coreEnd} of coreMeta){
@@ -865,6 +1301,68 @@ const StarSoft = (()=>{
     return out;
   }
 
+ function floorProbeBoxes(w,h){
+   const pw=Math.min(128,Math.max(1,w)),ph=Math.min(128,Math.max(1,h));
+   const xs=w<=pw?[0]:[.15,.50,.85].map(f=>Math.max(0,Math.min(w-pw,Math.round(f*w-pw/2))));
+   const ys=h<=ph?[0]:[.15,.50,.85].map(f=>Math.max(0,Math.min(h-ph,Math.round(f*h-ph/2))));
+   const out=[],seen=new Set();
+   for(const y of ys)for(const x of xs){
+     const k=x+','+y;
+     if(!seen.has(k)){seen.add(k);out.push({x,y,w:pw,h:ph});}
+   }
+   return out;
+ }
+ // Full-frame star-source floor analyzer: splits full-res probe patches into 16x16 micro-cells,
+ // measuring each cell's p05 dark floor and p95-p05 high-frequency star contrast to distinguish
+ // real merged backgrounds / lifted Curves black points from ultra-dense pure star fields.
+ function analyzeStarFloor(patches){
+   const cellFloors=[],cellContrasts=[];
+   let rawBright=0,rawTotal=0,smoothBgCells=0;
+   for(const p of (patches||[])){
+     if(!p||!p.rgb||!p.w||!p.h)continue;
+     const {rgb,w,h}=p;
+     const cell=Math.max(4,Math.min(16,w,h));
+     const yBuf=new Float32Array(w*h);
+     for(let i=0,j=0;i<yBuf.length;i++,j+=3){
+       const y=(.24*rgb[j]+.52*rgb[j+1]+.24*rgb[j+2])/65535;
+       yBuf[i]=y;
+       rawTotal++;
+       if(y>.095)rawBright++;
+     }
+     const blk=new Float32Array(cell*cell);
+     for(let r=0;r+cell<=h;r+=cell){
+       for(let c=0;c+cell<=w;c+=cell){
+         let k=0;
+         for(let dy=0;dy<cell;dy++){
+           const row=(r+dy)*w+c;
+           for(let dx=0;dx<cell;dx++)blk[k++]=yBuf[row+dx];
+         }
+         blk.sort();
+         const fl=blk[Math.floor(k*.05)];
+         const pk=blk[Math.min(k-1,Math.floor(k*.95))];
+         const con=pk-fl;
+         cellFloors.push(fl);
+         cellContrasts.push(con);
+         if((fl>.10&&con<.25)||fl>=.22)smoothBgCells++;
+       }
+     }
+   }
+   if(!cellFloors.length){
+     return {rawFrac:0,bgFrac:0,p20:0,p50:0,spread:0,medContrast:0,suspect:false,reason:'ok'};
+   }
+   const cf=cellFloors.slice().sort((a,b)=>a-b);
+   const cc=cellContrasts.slice().sort((a,b)=>a-b);
+   const q=(arr,t)=>arr[Math.min(arr.length-1,Math.floor(arr.length*t))];
+   const p15=q(cf,.15),p20=q(cf,.20),p50=q(cf,.50),p85=q(cf,.85);
+   const spread=p85-p15;
+   const bgFrac=smoothBgCells/cellFloors.length;
+   const rawFrac=rawTotal?rawBright/rawTotal:0;
+   const medContrast=q(cc,.50);
+   const suspect=(bgFrac>=.52&&p20>=.085)||(bgFrac>=.58&&p50>=.115)||(p50>=.16&&bgFrac>=.45);
+   const reason=suspect?(spread>=.035?'background':'liftedFloor'):'ok';
+   return {rawFrac,bgFrac,p20,p50,spread,medContrast,suspect,reason};
+ }
+
  function *tiles(w,h,edge=1024){
    for(let y=0;y<h;y+=edge)for(let x=0;x<w;x+=edge)yield {x,y,w:Math.min(edge,w-x),h:Math.min(edge,h-y)}
  }
@@ -875,7 +1373,8 @@ const StarSoft = (()=>{
  return {
    protectRGB,boostPixels,corePad,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,differenceTile,
-   resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,paint,tiles,bounds,
+   resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,
+   evalBgBounds,measureStarBgResidual,evaluateStarRepair,floorProbeBoxes,analyzeStarFloor,paint,tiles,bounds,
     BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
  };
 })();

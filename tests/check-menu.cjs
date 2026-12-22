@@ -1266,6 +1266,22 @@ assert.equal(typeof starSoftCmd, 'function');
             assert.equal(data.loaded, true);
             assert.deepEqual(scannedBoxes, ['0,0', '1024,0']);
             assert.equal(nodes.apply.disabled, false);
+            // Verify Step-3 repairHalo (default ON) & repairAll (default OFF) UI controls & visibility sync
+            assert.equal(nodes.repairHalo.checked, true, 'repairHalo defaults ON');
+            assert.equal(nodes.repairAll.checked, false, 'repairAll defaults OFF');
+            assert.equal(nodes.repairAllBox.style.display, 'block', 'repairAllBox visible when repairHalo ON');
+            nodes.repairAll.checked = true;
+            nodes.repairAll.change();
+            await wait();
+            assert.equal(nodes.repairAll.checked, true);
+            nodes.repairHalo.checked = false;
+            nodes.repairHalo.change();
+            await wait();
+            assert.equal(nodes.repairAllBox.style.display, 'none', 'repairAllBox hides when repairHalo OFF');
+            nodes.reset.click();
+            await wait();
+            assert.equal(nodes.repairHalo.checked, true, 'reset restores repairHalo ON');
+            assert.equal(nodes.repairAll.checked, false, 'reset restores repairAll OFF');
             nodes.cancel.click();
             await p;
           }
@@ -1287,6 +1303,68 @@ assert.equal(typeof starSoftCmd, 'function');
       };
       await assert.rejects(analyzeFn(ctxSrc, ctx, false, null, { maskedOnly: false, prevAll: [], scannedKeys: callerKeys }), /mid-scan fault/);
       assert.equal(callerKeys.size, 0, 'failed scan must not pollute caller scannedKeys');
+
+      // Bright-floor warning + isolated star-source preview + "Continue anyway" override test
+      ps.imaging.getPixels = async q => {
+        const res = await origGetPx(q);
+        // Simulate a lifted Curves black floor (+16%) ONLY when reading isolated star source (bg hidden)
+        if (!q.targetSize && !doc.layers[doc.layers.length - 1].visible && res && res.imageData) {
+          const origGetData = res.imageData.getData.bind(res.imageData);
+          res.imageData.getData = async opt => {
+            const buf = await origGetData(opt);
+            const lifted = new Uint16Array(buf.length);
+            for (let k = 0; k < buf.length; k++) lifted[k] = Math.min(65535, buf[k] + Math.round(0.16 * 65535));
+            return lifted;
+          };
+        }
+        return res;
+      };
+      maskMode = 'tile0';
+      scannedBoxes.length = 0;
+      api.floorWarnDialog = async (src, data) => {
+        const nodes = {}, wait = () => new Promise(r => setTimeout(r, 25));
+        api.document = { body: { appendChild() {} }, createElement: () => ({
+          set innerHTML(html) {
+            for (const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)) {
+              const id = tag.match(/ id="([^"]+)"/)[1];
+              const m = tag.match(/ value="([^"]+)"/);
+              nodes[id] = {
+                id, style: {}, textContent: '', value: m ? m[1] : '', checked: /\bchecked\b/.test(tag), disabled: false,
+                addEventListener(ev, fn) { this[ev] = fn; },
+                querySelectorAll() { return []; },
+                getBoundingClientRect() { return { left: 0, top: 0, width: 320, height: 320 }; }
+              };
+            }
+          },
+          querySelector: sel => nodes[sel.slice(1)],
+          remove() {},
+          close() { this.done(); },
+          async uxpShowModal() {
+            const p = new Promise(r => { this.done = r; });
+            await wait(); await wait();
+            // Warning panel appears BEFORE scanning tiles, displays measured brightness + layers + preview, and blocks apply
+            assert.equal(nodes.floorWarn.style.display, 'flex', 'bright floor must show diagnostic warning panel');
+            assert.match(nodes.floorWarnTxt.textContent, /全图暗底中位/, 'must report actual measured brightness');
+            assert.match(nodes.floorWarnTxt.textContent, /涉及可见图层/, 'must report involved visible layers');
+            assert.ok(nodes.starSrcImg.src && nodes.starSrcImg.src.startsWith('data:image/jpeg;base64,'), 'must render isolated star-source preview');
+            assert.equal(nodes.floorContinue.style.display, 'flex', 'must expose Continue Anyway button');
+            assert.equal(nodes.apply.disabled, true, 'apply disabled until user overrides or fixes layers');
+            assert.deepEqual(scannedBoxes, [], 'must NOT waste time scanning tiles while blocked by warning');
+            // Click "Continue anyway" -> clears warning and scans normally!
+            nodes.floorContinue.click();
+            await wait(); await wait(); await wait();
+            assert.equal(nodes.floorWarn.style.display, 'none', 'warning closes after clicking Continue Anyway');
+            assert.deepEqual(scannedBoxes, ['0,0'], 'continues scanning tile 0 cleanly after override');
+            assert.equal(nodes.apply.disabled, false, 'apply re-enabled after override');
+            nodes.cancel.click();
+            await p;
+          }
+        }) };
+        return realDialog(src, data);
+      };
+      vm.runInNewContext('unifiedDialog=floorWarnDialog;', api);
+      await starSoftCmd();
+      assert.deepEqual(alerts, []);
     } finally {
       ps.action.batchPlay = origBatch;
       ps.imaging.getLayerMask = origGetMask;
@@ -1295,5 +1373,122 @@ assert.equal(typeof starSoftCmd, 'function');
     }
   }
 
-  console.log('PASS '+manifest.version+' · step3 mask-skip fast scan, fullScan switch, progress bar, atomic keys, composite bg preservation, dab-mask chain resilience, clipped-group select, CSS-smooth zoom, 4-point star icons', at(254),at(1010),at(1038));
+  // 0.8.0: Clipped Hue/Saturation adjustment layer on Step 3 halo output + renamed-clip resilience + re-run & global Curves safety
+  {
+    const origBatch = ps.action.batchPlay;
+    const bpLog = [];
+    const findLayerById = (list, id) => {
+      for (const l of list) {
+        if (l.id === id) return l;
+        if (l.layers) { const hit = findLayerById(l.layers, id); if (hit) return hit; }
+      }
+      return null;
+    };
+    const simulatePsBatch = async (cmds) => {
+      const results = [];
+      for (const cmd of cmds) {
+        bpLog.push(cmd);
+        if (cmd._obj === 'select' && cmd._target && cmd._target[0] && cmd._target[0]._id !== undefined) {
+          const hit = findLayerById(doc.layers, cmd._target[0]._id);
+          if (hit) doc.activeLayers = [hit];
+          results.push({});
+        } else if (cmd._obj === 'make' && cmd._target && cmd._target[0] && cmd._target[0]._ref === 'adjustmentLayer') {
+          const active = doc.activeLayers[0];
+          const container = active && active.parent ? active.parent.layers : doc.layers;
+          const idx = active ? container.indexOf(active) : 0;
+          const adj = makeLayer(nextId++, (cmd.using && cmd.using.name) || '色相/饱和度 1', {
+            kind: 'HueSaturation', isClippingMask: false, visible: true, parent: active ? active.parent : null
+          });
+          container.splice(idx >= 0 ? idx : 0, 0, adj);
+          doc.activeLayers = [adj];
+          results.push({ layerID: adj.id });
+        } else if (cmd._obj === 'groupEvent') {
+          const active = doc.activeLayers[0];
+          if (active) active.isClippingMask = true;
+          results.push({});
+        } else {
+          results.push({ hasUserMask: false });
+        }
+      }
+      return results;
+    };
+    try {
+      ps.action.batchPlay = simulatePsBatch;
+      const globalCurves = makeLayer(901, '全局调色曲线', { kind: 'Curves', isClippingMask: false, visible: true });
+      doc.layers = [globalCurves, boostGrp, grp1, starlessLayer];
+      boostGrp.visible = true; grp1.visible = true; starlessLayer.visible = true;
+      doc.activeLayers = [boostGrp];
+      changes = []; signals.length = 0;
+      api.fakeClipHueDialog = async (src, data) => {
+        await data.load();
+        return { action: 'soft', chosen: E.choose(data.all, 4), opt: { range: 1.2, amount: 2.0, model: 'psf', blendMode: 'screen', tint: 1.0 } };
+      };
+      vm.runInNewContext('unifiedDialog=fakeClipHueDialog;', api);
+      await starSoftCmd();
+      assert.deepEqual(alerts, []);
+      assert.deepEqual(signals, [true], 'Halo + clipped Hue/Saturation must commit in ONE single history step');
+      // Stack order: [globalCurves, 星点柔焦 · 色相饱和度 (clipped), 星点柔焦 · #<id> · N 颗 · PSF 星晕, boostGrp, grp1, starlessLayer]
+      assert.equal(doc.layers[0].id, globalCurves.id, 'Pre-existing global Curves untouched on top');
+      assert.equal(globalCurves.isClippingMask, false, 'Pre-existing global Curves must remain unclipped');
+      const clipHue = doc.layers[1], haloLayer = doc.layers[2];
+      assert.equal(clipHue.name, '星点柔焦 · 色相饱和度', 'Clipped Hue/Saturation adjustment layer created directly above halo');
+      assert.equal(clipHue.kind, 'HueSaturation');
+      assert.equal(clipHue.isClippingMask, true, 'Hue/Saturation layer must be clipped to halo layer');
+      assert.equal(doc.activeLayers[0].id, clipHue.id, 'Clipped Hue/Saturation layer left active for immediate Properties panel access');
+      assert.ok(haloLayer.name.startsWith('星点柔焦 · #') && haloLayer.name.includes('PSF 星晕'));
+      assert.equal(haloLayer.isClippingMask, false, 'Halo layer itself must stay unclipped');
+      assert.equal(doc.layers[3].id, boostGrp.id);
+      const makeCmd = bpLog.find(c => c._obj === 'make' && c._target && c._target[0]._ref === 'adjustmentLayer');
+      assert.ok(makeCmd && makeCmd.using.type._obj === 'hueSaturation' && makeCmd.using.type.presetKind._value === 'presetKindDefault' && makeCmd.using.type.colorize === false);
+      assert.ok(bpLog.some(c => c._obj === 'groupEvent'), 'groupEvent called to clip adjustment layer');
+
+      // Selecting 星点柔焦 · 色相饱和度 OR a user-renamed clipped layer on halo must be cleanly rejected by detectContext()
+      doc.activeLayers = [clipHue];
+      assert.throws(() => pick(), /柔焦输出层/);
+      clipHue.name = '自定义光晕饱和度';
+      doc.activeLayers = [clipHue];
+      assert.throws(() => pick(), /柔焦输出层的剪贴调整层/);
+
+      // visibleHaloSiblings / withPreviewStack / withHiddenStars must hide halo AND user-renamed clipped layer, keeping globalCurves visible!
+      doc.activeLayers = [boostGrp];
+      const ctxWithClip = pick();
+      assert.equal(ctxWithClip.hasDupHalo, true);
+      await bgRead(ctxWithClip, async () => {
+        assert.equal(haloLayer.visible, false, 'halo hidden during bg read');
+        assert.equal(clipHue.visible, false, 'renamed clipped Hue/Sat above halo hidden during bg read');
+        assert.equal(globalCurves.visible, true, 'non-clipped global Curves stays visible during bg read');
+      });
+      assert.equal(haloLayer.visible, true);
+      assert.equal(clipHue.visible, true);
+      assert.equal(globalCurves.visible, true);
+
+      // Hide old halo (leaving old clipped Hue/Sat eye-open) -> re-running Step 3 succeeds cleanly without false hasDupHalo!
+      haloLayer.visible = false;
+      doc.activeLayers = [boostGrp];
+      const ctxRerun = pick();
+      assert.equal(ctxRerun.hasDupHalo, false, 'hiding old halo allows Step 3 re-run even when old clipped adj eye stays open');
+      assert.equal(ctxRerun.canSoft, true);
+      await starSoftCmd();
+      assert.deepEqual(alerts, []);
+      // Stack: [globalCurves, oldRenamedClipHue, oldHiddenHalo, NEW 星点柔焦 · 色相饱和度 (clipped), NEW halo, boostGrp, ...]
+      assert.equal(doc.layers[3].name, '星点柔焦 · 色相饱和度');
+      assert.equal(doc.layers[3].isClippingMask, true);
+      assert.ok(doc.layers[4].name.startsWith('星点柔焦 · #'));
+      assert.equal(doc.layers[5].id, boostGrp.id);
+
+      // Safety check: if host rejects make adjustmentLayer, pre-existing globalCurves above output must NEVER be touched/renamed/clipped!
+      ps.action.batchPlay = async () => [{ _obj: 'error' }];
+      doc.layers = [globalCurves, boostGrp, grp1, starlessLayer];
+      doc.activeLayers = [boostGrp];
+      await starSoftCmd();
+      assert.deepEqual(alerts, [], 'make adjustmentLayer failure must NOT fail Step 3 or discard painted halo');
+      assert.equal(globalCurves.name, '全局调色曲线', 'global Curves name untouched on make failure');
+      assert.equal(globalCurves.isClippingMask, false, 'global Curves unclipped on make failure');
+      assert.ok(doc.layers[1].name.startsWith('星点柔焦 · #'), 'halo layer still created and painted cleanly');
+    } finally {
+      ps.action.batchPlay = origBatch;
+    }
+  }
+
+  console.log('PASS '+manifest.version+' · step3 mask-skip fast scan, fullScan switch, progress bar, atomic keys, composite bg preservation, dab-mask chain resilience, clipped-group select, CSS-smooth zoom, 4-point star icons, clipped Hue/Sat layer', at(254),at(1010),at(1038));
 })().catch(e => { console.error(e); process.exitCode = 1; });

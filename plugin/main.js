@@ -3,7 +3,7 @@
 const StarSoft = require("./engine.js");
 // StarSoft | Photoshop 25+, guided 3-step panel: ① Milky Way zoned shrink → ② bright-star boost group → ③ post-shrink star softening
 const ps=require("photoshop"), {app,imaging,constants:C}=ps;
-const VERSION='0.7.9';
+const VERSION='0.8.0';
 const SRGB_PROFILE='sRGB IEC61966-2.1';
 function check(test,msg){if(!test)throw new Error(msg)}
 function errorText(e){
@@ -183,6 +183,7 @@ function detectBase(){
  if(picked.kind!==C.LayerKind.NORMAL){
    let baseIdx=pickedIdx;
    while(baseIdx<sibs.length-1&&sibs[baseIdx].isClippingMask)baseIdx++;
+   check(!HALO_RE.test(String(sibs[baseIdx].name||'')),"当前是柔焦输出层的剪贴调整层，请重新选中星点组、星点层或缩星曲线。");
    const baseLayer=(sibs[baseIdx].kind===C.LayerKind.NORMAL&&!sibs[baseIdx].isBackgroundLayer)?sibs[baseIdx]:null;
    const clipped=[];
    if(baseLayer&&picked.isClippingMask){
@@ -364,8 +365,15 @@ async function withIsolatedStars(src,fn,opts={}){
  if(src.starGroup)addSubtree(src.starGroup);
  if(src.boostGroup&&!opts.excludeBoost)addSubtree(src.boostGroup);
 
+ const savedBlends=[[target,target.blendMode]];
  let p=target.parent;
- while(p&&p.id!==undefined){keep.add(p.id);p=p.parent;}
+ while(p&&p.id!==undefined){
+   keep.add(p.id);
+   if(isGroup(p)&&p.blendMode&&p.blendMode!==C.BlendMode.NORMAL&&p.blendMode!=='normal'&&p.blendMode!==C.BlendMode.PASSTHROUGH&&p.blendMode!=='passThrough'){
+     savedBlends.push([p,p.blendMode]);
+   }
+   p=p.parent;
+ }
  const savedVis=[];
  function walk(layers){
    for(const l of Array.from(layers)){
@@ -377,20 +385,26 @@ async function withIsolatedStars(src,fn,opts={}){
      }
    }
  }
- const origBlend=target.blendMode;
  try{walk(src.doc.layers);
- target.blendMode=C.BlendMode.NORMAL;
+ for(const [gl] of savedBlends)gl.blendMode=C.BlendMode.NORMAL;
  return await fn(true);}
  finally{
-   try{target.blendMode=origBlend;}finally{for(const [l,v] of savedVis)l.visible=v;}
+   try{for(const [gl,bm] of savedBlends.reverse())gl.blendMode=bm;}finally{for(const [l,v] of savedVis)l.visible=v;}
  }
 }
-// Temporarily hide only StarSoft's star layers/groups (and any visible halo output) to read the TRUE
-// Photoshop composite background — preserving all user Curves/Nik/SmartObject/landscape layers cleanly.
+// Temporarily hide only StarSoft's star layers/groups (and any visible halo output + its clipped adjustments)
+// to read the TRUE Photoshop composite background — preserving all user Curves/Nik/SmartObject/landscape layers cleanly.
 function visibleHaloSiblings(src){
  const ref=src.starGroup||src.layer;
  if(!ref)return [];
- return siblingsOf(src.doc,ref).filter(l=>l&&l.visible&&HALO_RE.test(String(l.name||'')));
+ const sibs=siblingsOf(src.doc,ref),out=[],seen=new Set();
+ const push=l=>{if(l&&l.visible&&!seen.has(l.id)){seen.add(l.id);out.push(l);}};
+ for(let i=0;i<sibs.length;i++){
+   if(!sibs[i]||!HALO_RE.test(String(sibs[i].name||'')))continue;
+   push(sibs[i]);
+   for(let k=i-1;k>=0&&sibs[k]&&sibs[k].isClippingMask;k--)push(sibs[k]);
+ }
+ return out;
 }
 async function withHiddenStars(src,fn){
  const targets=[src.starGroup||src.layer,...(src.clipped||[]),...visibleHaloSiblings(src)];
@@ -419,18 +433,20 @@ function progress(ctx,v,text){
  if(ctx.isCancelled)throw Error("已取消");
  if(typeof ctx.reportProgress==="function")ctx.reportProgress({value:v,commandName:text})
 }
-// Fast native-depth downsampled background read (~0.15s even on 100MP) for Step 3 mask-guided quick launch.
-// Falls back cleanly to standard full-tile Pass 1 whenever unavailable or when a selection is active.
-async function fastReadBgField(src,bgField,selActive,ctx){
+// Fast native-depth downsampled background read (~0.15s even on 100MP-300MP panoramas).
+// Used across Step 1 & Step 3 whenever no selection is active; falls back cleanly to full-tile Pass 1 if unavailable.
+async function fastReadBgField(src,bgField,selActive,ctx,layerID=null){
  if(selActive||bgField.finalized)return false;
  const {w,h}=src,{gw,gh}=bgField;
  const depth=src.bitDepth===8?8:16;
  try{
    progress(ctx,.04,'快速读取去星背景分布');
-   const res=await withHiddenStars(src,()=>getPixelsSafe(src,{
+   const q={
      documentID:src.doc.id,sourceBounds:{left:0,top:0,width:w,height:h},
      targetSize:{width:gw,height:gh},colorSpace:'RGB',componentSize:depth,applyAlpha:false
-   }));
+   };
+   if(layerID!==null)q.layerID=layerID;
+   const res=layerID!==null?await getPixelsSafe(src,q):await withHiddenStars(src,()=>getPixelsSafe(src,q));
    const im=res&&res.imageData;
    if(!im)return false;
    try{
@@ -446,7 +462,7 @@ async function fastReadBgField(src,bgField,selActive,ctx){
          const p=gy*gw+gx,j=(sy*iw+sx)*n;
          const a=n===4?raw[j+3]/max:1;
          const r=a*raw[j]/max,g=a*raw[j+1]/max,b=a*raw[j+2]/max;
-         const l=.2126*r+.7152*g+.0722*b;
+         const l=.24*r+.52*g+.24*b;
          bgField.lum[p]=l;bgField.rSum[p]=r;bgField.gSum[p]=g;bgField.bSum[p]=b;bgField.cnt[p]=1;
          bgField.allLum[p]=l;bgField.allR[p]=r;bgField.allG[p]=g;bgField.allB[p]=b;bgField.allCnt[p]=1;
        }
@@ -494,46 +510,176 @@ async function findActiveMaskTiles(src,blocks,ctx){
  }
  return active;
 }
+function collectStarSourceLayers(src,excludeBoost=false){
+ const names=[],suspects=[],seen=new Set();
+ const pushLayer=(l,tag='')=>{
+   if(!l||seen.has(l.id))return;
+   seen.add(l.id);
+   const nm=String(l.name||'未命名图层').slice(0,26);
+   names.push(tag?nm+'('+tag+')':nm);
+   if(tag&&tag!=='强化组')suspects.push(nm+'('+tag+')');
+ };
+ const walkGroup=(g,re)=>{
+   for(const l of Array.from((g&&g.layers)||[])){
+     if(!l||!l.visible)continue;
+     if(isGroup(l)){walkGroup(l,re);continue;}
+     if(l.kind!==C.LayerKind.NORMAL){pushLayer(l,'调整层');continue;}
+     const nm=String(l.name||'');
+     pushLayer(l,re.test(nm)?'':'疑似非星层');
+   }
+ };
+ if(src.starGroup)walkGroup(src.starGroup,/银河[内外]星层|原始星点/);
+ else if(src.layer&&src.layer.visible)pushLayer(src.layer);
+ for(const l of (src.clipped||[]))if(l&&l.visible)pushLayer(l,l.kind!==C.LayerKind.NORMAL?'剪贴调整层':'剪贴层');
+ if(!excludeBoost&&src.boostGroup&&src.boostGroup.visible){
+   pushLayer(src.boostGroup,'强化组');
+   walkGroup(src.boostGroup,/星点强化/);
+ }
+ return {names,suspects};
+}
+async function encodeStarSourcePreview(src,patches,composite){
+ try{
+   const scale=Math.min(1,160/Math.max(src.w,src.h));
+   const pw=Math.max(16,Math.round(src.w*scale)),ph=Math.max(16,Math.round(src.h*scale));
+   const depth=src.bitDepth===8?8:16;
+   const q={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:pw,height:ph},colorSpace:'RGB',componentSize:depth,applyAlpha:false};
+   if(!composite)q.layerID=src.layer.id;
+   const res=await getPixelsSafe(src,q),im=res&&res.imageData;
+   if(im&&im.width&&im.height&&(im.components===3||im.components===4)){
+     try{
+       const bits=im.componentSize||depth,n=im.components,iw=im.width,ih=im.height,max=bits===16?65535:255;
+       const raw=await im.getData(bits===16?{chunky:true,fullRange:true}:{chunky:true});
+       const out=new Uint8Array(iw*ih*3);
+       for(let p=0,j=0,o=0;p<iw*ih;p++,j+=n,o+=3){
+         const a=n===4?raw[j+3]/max:1;
+         out[o]=Math.min(255,Math.round(a*raw[j]*255/max));
+         out[o+1]=Math.min(255,Math.round(a*raw[j+1]*255/max));
+         out[o+2]=Math.min(255,Math.round(a*raw[j+2]*255/max));
+       }
+       return await jpeg(src,out,iw,ih);
+     }finally{im.dispose()}
+   }else if(im&&typeof im.dispose==='function')im.dispose();
+ }catch(_){}
+ // Fallback: stitch 3x3 full-res probes into a 96x96 mosaic preview when scaled getPixels is unavailable.
+ try{
+   if(!patches||!patches.length)return '';
+   const side=patches.length>=9?3:(patches.length>=4?2:1),cell=32,W=side*cell,H=side*cell;
+   const out=new Uint8Array(W*H*3);
+   for(let idx=0;idx<Math.min(patches.length,side*side);idx++){
+     const p=patches[idx],gx=idx%side,gy=Math.floor(idx/side);
+     for(let y=0;y<cell;y++){
+       const sy=Math.min(p.h-1,Math.floor((y+.5)*p.h/cell));
+       for(let x=0;x<cell;x++){
+         const sx=Math.min(p.w-1,Math.floor((x+.5)*p.w/cell));
+         const si=(sy*p.w+sx)*3,di=((gy*cell+y)*W+(gx*cell+x))*3;
+         out[di]=p.rgb[si]>>>8;out[di+1]=p.rgb[si+1]>>>8;out[di+2]=p.rgb[si+2]>>>8;
+       }
+     }
+   }
+   return await jpeg(src,out,W,H);
+ }catch(_){return '';}
+}
+// Full-frame 3x3 full-res probe replacing the old mid-tile early-abort bright-floor check.
+// Distinguishes real background leakage / lifted Curves black floor from dense pure star fields.
+async function diagnoseStarSource(src,ctx,opts={}){
+ const excludeBoost=Boolean(opts.excludeBoost);
+ const iso=multiPass(src);
+ const boxes=StarSoft.floorProbeBoxes(src.w,src.h);
+ const patches=[];
+ let diag=null,previewUrl='';
+ const run=async()=>{
+   for(let bi=0;bi<boxes.length;bi++){
+     if(ctx&&ctx.isCancelled)throw Error('已取消');
+     const box=boxes[bi];
+     const rgb=iso?await pixels(src,box,true):await pixels(src,box,false);
+     patches.push({rgb,w:box.w,h:box.h});
+   }
+   diag=StarSoft.analyzeStarFloor(patches);
+   if(diag.suspect||opts.withPreview){
+     previewUrl=await encodeStarSourcePreview(src,patches,iso);
+   }
+ };
+ const prevAdjVis=src.adjustLayer?src.adjustLayer.visible:true;
+ if(src.adjustLayer&&!prevAdjVis)src.adjustLayer.visible=true;
+ try{
+   if(iso)await withIsolatedStars(src,run,{excludeBoost});else await run();
+ }finally{
+   if(src.adjustLayer&&!prevAdjVis)src.adjustLayer.visible=false;
+ }
+ const info=collectStarSourceLayers(src,excludeBoost);
+ const pct=v=>(v*100).toFixed(1)+'%';
+ const metrics='全图暗底中位 '+pct(diag.p50)+' · 最低20%暗底 '+pct(diag.p20)+' · 连续亮底占 '+Math.round(diag.bgFrac*100)+'%';
+ const layerStr='涉及可见图层：'+(info.names.slice(0,6).join(' / ')||String(src.layer&&src.layer.name||'当前星层'));
+ let summary='';
+ if(diag.suspect){
+   const cause=diag.reason==='background'?'疑似混入背景或选中了含背景的合成图':'疑似缩星曲线 / 调整层提亮了黑场';
+   const hint=info.suspects.length?('重点检查：'+info.suspects.slice(0,4).join('、')+'。'):'请确认背景位于星点组之外且缩星曲线黑场未被提亮。';
+   summary=cause+'（'+metrics+'）。'+layerStr+'。'+hint;
+ }else{
+   summary='独立星点源检测正常（'+metrics+'）。'+layerStr+'。';
+ }
+ return Object.assign({},diag,{scope:excludeBoost?'s2':'s3',layers:info.names,suspects:info.suspects,summary,previewUrl});
+}
 function tileKey(box){return box.x+','+box.y;}
 async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null,scanOpt=null){
  const {w,h}=src;
  const selActive=hasSelection(src.doc);
  const maskedOnly=Boolean(scanOpt&&scanOpt.maskedOnly&&src.boostGroup);
+ const allowBrightFloor=Boolean(scanOpt&&scanOpt.allowBrightFloor);
+ const floorChecked=Boolean(scanOpt&&scanOpt.floorChecked);
  const scannedKeys=new Set(scanOpt&&scanOpt.scannedKeys?scanOpt.scannedKeys:[]);
  const reuseBg=Boolean(src.canSoft&&cachedBg&&cachedBg.finalized&&cachedBg.w===w&&cachedBg.h===h);
  const bgField=reuseBg?cachedBg:StarSoft.createBgField(w,h,256);
  const blocks=Array.from(StarSoft.tiles(w,h));
  const all=(scanOpt&&Array.isArray(scanOpt.prevAll))?scanOpt.prevAll.slice():[];
- let high=0,count=0,skippedTiles=0,maskedEmpty=false;
+ let skippedTiles=0,maskedEmpty=false;
  if(!src.canSoft){
    const prevVis=src.adjustLayer?src.adjustLayer.visible:true;
    if(src.adjustLayer&&!prevVis)src.adjustLayer.visible=true;
    try{
-     for(let bi=0;bi<blocks.length;bi++){
-       const box=blocks[bi];
-       progress(ctx,.45*bi/blocks.length,"分析银河背景分布  "+(bi+1)+" / "+blocks.length);
-       if(src.splitMode==='difference'){
-         const bg=await pixels(src,box,false,src.starless.id);
-         StarSoft.accumulateBgField(bgField,bg,null,box.x,box.y,box.w,box.h,box,await selectionTile(src,box,selActive));
-       }else if(src.starGroup){
-         const bg=await withHiddenStars(src,()=>pixels(src,box,true));
-         StarSoft.accumulateBgField(bgField,bg,null,box.x,box.y,box.w,box.h,box,await selectionTile(src,box,selActive));
-       }else{
-         const selBuf=await selectionTile(src,box,selActive);
-         const comp=await pixels(src,box,true);
-         const starRef=src.baseStar?await pixels(src,box,false,src.baseStar.id):null;
-         StarSoft.accumulateBgField(bgField,comp,starRef,box.x,box.y,box.w,box.h,box,selBuf);
+     const fastOk=src.splitMode==='difference'
+       ?await fastReadBgField(src,bgField,selActive,ctx,src.starless.id)
+       :(src.starGroup?await fastReadBgField(src,bgField,selActive,ctx,null):false);
+     if(!fastOk){
+       for(let bi=0;bi<blocks.length;bi++){
+         const box=blocks[bi];
+         progress(ctx,.45*bi/blocks.length,"分析银河背景分布  "+(bi+1)+" / "+blocks.length);
+         if(src.splitMode==='difference'){
+           const bg=await pixels(src,box,false,src.starless.id);
+           StarSoft.accumulateBgField(bgField,bg,null,box.x,box.y,box.w,box.h,box,await selectionTile(src,box,selActive));
+         }else if(src.starGroup){
+           const bg=await withHiddenStars(src,()=>pixels(src,box,true));
+           StarSoft.accumulateBgField(bgField,bg,null,box.x,box.y,box.w,box.h,box,await selectionTile(src,box,selActive));
+         }else{
+           const selBuf=await selectionTile(src,box,selActive);
+           const comp=await pixels(src,box,true);
+           const starRef=src.baseStar?await pixels(src,box,false,src.baseStar.id):null;
+           StarSoft.accumulateBgField(bgField,comp,starRef,box.x,box.y,box.w,box.h,box,selBuf);
+         }
        }
+       StarSoft.finalizeBgField(bgField);
      }
    }finally{
      if(src.adjustLayer&&!prevVis)src.adjustLayer.visible=false;
    }
-   StarSoft.finalizeBgField(bgField);
-   return {all,bgField,selActive,softReady:false,softErr:src.hasDupHalo?'同一星层/星组已有可见柔焦结果，请先隐藏旧柔焦层。':'双层差值模式请先在「银河蒙版 / 分离」完成提取。',scannedKeys,totalTiles:blocks.length,skippedTiles:0,maskedEmpty:false,isFull:false};
+   return {all,bgField,selActive,softReady:false,softErr:src.hasDupHalo?'同一星层/星组已有可见柔焦结果，请先隐藏旧柔焦层。':'双层差值模式请先在「银河蒙版 / 分离」完成提取。',floorWarn:null,scannedKeys,totalTiles:blocks.length,skippedTiles:0,maskedEmpty:false,isFull:false};
+ }
+
+ // Full-frame star-source floor check BEFORE scanning tiles (no mid-tile early abort!).
+ // Matches Pass 2's exact isolated stack (includes visible boostGroup when scanning stars).
+ if(!maskOnly&&!allowBrightFloor&&!floorChecked){
+   progress(ctx,.02,'检测独立星点源分布');
+   const floorDiag=await diagnoseStarSource(src,ctx,{excludeBoost:false,withPreview:false});
+   if(floorDiag.suspect){
+     return {all,bgField,selActive,softReady:false,softErr:floorDiag.summary,floorWarn:floorDiag,scannedKeys,totalTiles:blocks.length,skippedTiles:0,maskedEmpty:false,isFull:false};
+   }
  }
 
  const useMultiPass=multiPass(src);
  if(!useMultiPass){
+   if(maskOnly&&!reuseBg&&await fastReadBgField(src,bgField,selActive,ctx,null)){
+     return {all,bgField,selActive,softReady:false,floorWarn:null,scannedKeys,totalTiles:blocks.length,skippedTiles:0,maskedEmpty:false,isFull:false};
+   }
    let targetBlocks=blocks;
    if(!maskOnly&&maskedOnly){
      const active=await findActiveMaskTiles(src,blocks,ctx);
@@ -545,8 +691,6 @@ async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null,scanOpt=null){
      progress(ctx,(bi+1)/Math.max(1,toScan.length),(maskOnly?"分析银河背景分布  ":(maskedOnly?"扫描蒙版白区星点  ":"扫描全图星点  "))+(bi+1)+" / "+toScan.length);
      const b=StarSoft.bounds(box,w,h);
      const rgb=await pixels(src,b,false);
-     for(let j=0;j<rgb.length;j+=3*113){count++;if(rgb[j]+rgb[j+1]+rgb[j+2]>3*65535*.095)high++}
-     check(count<15000||high/count<.58,"亮底面积过大。请选中独立星点层或星点分层塑型组，不要直接选中含背景的合并图。");
      const comp=await pixels(src,b,true);
      const selBuf=await selectionTile(src,b,selActive);
      if(!reuseBg&&!bgField.finalized)StarSoft.accumulateBgField(bgField,comp,rgb,b.x,b.y,b.w,b.h,box,selBuf);
@@ -555,13 +699,12 @@ async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null,scanOpt=null){
        scannedKeys.add(tileKey(box));
      }
    }
-   if(count>0)check(high/count<.58,"检测到大面积亮底，可能选中了整张合成图。");
    if(!reuseBg&&!bgField.finalized)StarSoft.finalizeBgField(bgField);
  }else{
    // Star Group (all star layers + curves + 16-bit mask inside group) OR Clipped Adjustment Stack:
-   // Pass 1: capture the 100% pure starless Milky Way background field (fast thumbnail in maskedOnly mode, full-tile otherwise).
+   // Pass 1: capture the 100% pure starless Milky Way background field (fast ~0.15s native thumbnail whenever no selection is active, full-tile fallback otherwise).
    if(!reuseBg){
-     const fastOk=maskedOnly&&!maskOnly?await fastReadBgField(src,bgField,selActive,ctx):false;
+     const fastOk=await fastReadBgField(src,bgField,selActive,ctx,null);
      if(!fastOk){
        await readGroupBackground(src,async bgId=>{
          for(let bi=0;bi<blocks.length;bi++){
@@ -576,7 +719,7 @@ async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null,scanOpt=null){
        StarSoft.finalizeBgField(bgField);
      }
    }
-   if(maskOnly)return {all,bgField,selActive,softReady:false,scannedKeys,totalTiles:blocks.length,skippedTiles:0,maskedEmpty:false,isFull:false};
+   if(maskOnly)return {all,bgField,selActive,softReady:false,floorWarn:null,scannedKeys,totalTiles:blocks.length,skippedTiles:0,maskedEmpty:false,isFull:false};
    let targetBlocks=blocks;
    if(maskedOnly){
      const active=await findActiveMaskTiles(src,blocks,ctx);
@@ -596,8 +739,6 @@ async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null,scanOpt=null){
            progress(ctx,Math.min(.99,pFrac),(maskedOnly?"扫描蒙版白区星点  ":"扫描全图星点  ")+(bi+1)+" / "+toScan.length);
            const b=StarSoft.bounds(box,w,h);
            const rgb=await pixels(src,b,true);
-           for(let j=0;j<rgb.length;j+=3*113){count++;if(rgb[j]+rgb[j+1]+rgb[j+2]>3*65535*.095)high++}
-           check(count<15000||high/count<.58,"星组亮底面积过大，请确认背景图层位于星点组之外且缩星曲线黑场未被提亮。");
            const selBuf=selActive?await selectionTile(src,b,true):null;
            for(const a of StarSoft.scan(rgb,b.w,b.h,b.x,b.y,box,null,selBuf,bgField))all.push(a);
            scannedKeys.add(tileKey(box));
@@ -606,7 +747,6 @@ async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null,scanOpt=null){
      }finally{
        if(src.adjustLayer&&!prevAdjVis)src.adjustLayer.visible=false;
      }
-     if(count>0)check(high/count<.58,"星组亮底面积过大，请确认只选中了星点图层组。");
    }
  }
  StarSoft.attachBgField(all,bgField);
@@ -614,7 +754,7 @@ async function analyzeAll(src,ctx,maskOnly=false,cachedBg=null,scanOpt=null){
  const autoOpt=Object.assign({threshold:1.5},StarSoft.resolvePreset('auto',all));
  const softReady=StarSoft.choose(all,autoOpt).length>0||StarSoft.choose(all,1.5).length>0;
  const isFull=scannedKeys.size>=blocks.length;
- return {all,bgField,selActive,softReady,softErr:softReady?'':'未找到达标亮星，请检查星层内容、缩星曲线或分辨率。',scannedKeys,totalTiles:blocks.length,skippedTiles,maskedEmpty,isFull};
+ return {all,bgField,selActive,softReady,softErr:softReady?'':'未找到达标亮星，请检查星层内容、缩星曲线或分辨率。',floorWarn:null,scannedKeys,totalTiles:blocks.length,skippedTiles,maskedEmpty,isFull};
 }
 
 async function ensureUnclipped(layer){
@@ -626,6 +766,82 @@ async function ensureUnclipped(layer){
    ],{});
  }catch(_){}
 }
+function starEvalKey(s){return Math.round(s.x*2)+','+Math.round(s.y*2)}
+// Lazily evaluate 8-octant pure-starless background residuals ONLY for candidate large/medium stars
+// (viewport-scoped during preview for instant response on 100MP-300MP panoramas; prioritized top-80 cap in final output).
+async function ensureStarBgEvaluated(src,stars,opt,cache,stopped=null,ctx=null,viewBox=null,maxNew=80){
+ if(!opt||!opt.repairHalo||!stars||!stars.length)return;
+ const minR=opt.repairAll?4.4:5.2;
+ const baseRange=opt.range||1;
+ const pending=[],seen=new Set();
+ for(const s of stars){
+   if(!s||s.r<minR)continue;
+   const key=starEvalKey(s);
+   if(cache&&cache.has(key)){s.bgEval=cache.get(key);continue;}
+   if(s.bgEval){if(cache)cache.set(key,s.bgEval);continue;}
+   if(viewBox){
+     const R=6.2*baseRange*(s.rangeScale||1)*s.r;
+     if(s.x+R<viewBox.x||s.x-R>=viewBox.x+viewBox.w||s.y+R<viewBox.y||s.y-R>=viewBox.y+viewBox.h)continue;
+   }
+   if(!seen.has(key)){seen.add(key);pending.push({s,key});}
+ }
+ if(!pending.length)return;
+ if(pending.length>maxNew){
+   pending.sort((a,b)=>b.s.r-a.s.r);
+   pending.length=maxNew;
+ }
+ await withHiddenStars(src,async ()=>{
+   for(let pi=0;pi<pending.length;pi++){
+     if(stopped&&stopped())throw Error('已取消');
+     if(ctx)progress(ctx,.08+.16*pi/pending.length,'评估亮星背景残留  '+(pi+1)+' / '+pending.length);
+     const {s,key}=pending[pi];
+     const box=StarSoft.evalBgBounds(s,src.w,src.h);
+     const bgRgb=await pixels(src,box,true);
+     const ev=StarSoft.measureStarBgResidual(s,bgRgb,box.w,box.h,box.x,box.y);
+     s.bgEval=ev;
+     if(cache)cache.set(key,ev);
+   }
+ });
+ if(cache){
+   for(const s of stars){
+     if(s&&s.r>=minR&&!s.bgEval){
+       const ev=cache.get(starEvalKey(s));
+       if(ev)s.bgEval=ev;
+     }
+   }
+ }
+}
+// Attach a clipped native Hue/Saturation adjustment layer onto the generated halo layer
+// inside the same history step so users can freely fine-tune halo saturation/hue in Photoshop.
+async function addHaloSaturationClip(doc,output){
+ if(!ps.action||typeof ps.action.batchPlay!=='function')return null;
+ try{
+   const beforeSibs=siblingsOf(doc,output);
+   const beforeIdx=beforeSibs.findIndex(l=>l.id===output.id);
+   const prevAboveId=beforeIdx>0?beforeSibs[beforeIdx-1].id:null;
+   const [selRes,mkRes]=await ps.action.batchPlay([
+     {_obj:'select',_target:[{_ref:'layer',_id:output.id}],makeVisible:false,_options:{dialogOptions:'dontDisplay'}},
+     {_obj:'make',_target:[{_ref:'adjustmentLayer'}],using:{
+       _obj:'adjustmentLayer',
+       name:'星点柔焦 · 色相饱和度',
+       type:{_obj:'hueSaturation',presetKind:{_enum:'presetKindType',_value:'presetKindDefault'},colorize:false}
+     },_options:{dialogOptions:'dontDisplay'}}
+   ],{});
+   if((selRes&&selRes._obj==='error')||(mkRes&&mkRes._obj==='error'))return null;
+   const afterSibs=siblingsOf(doc,output);
+   const afterIdx=afterSibs.findIndex(l=>l.id===output.id);
+   const adj=afterIdx>0?afterSibs[afterIdx-1]:null;
+   if(!adj||adj.id===output.id||adj.id===prevAboveId||adj.kind===C.LayerKind.NORMAL||isGroup(adj))return null;
+   if(adj.name!=='星点柔焦 · 色相饱和度'){try{adj.name='星点柔焦 · 色相饱和度'}catch(_){}}
+   if(!adj.isClippingMask){
+     await ps.action.batchPlay([
+       {_obj:'select',_target:[{_ref:'layer',_id:adj.id}],makeVisible:false,_options:{dialogOptions:'dontDisplay'}},
+       {_obj:'groupEvent',_target:[{_ref:'layer',_enum:'ordinal',_value:'targetEnum'}],_options:{dialogOptions:'dontDisplay'}}
+     ],{});
+   }
+   return adj;
+ }catch(_){return null}
+}
 async function addLayer(src,ctx,stars,opt){
  const {doc,w,h,layer,topAnchor,profile}=src;
  check(stars.length>0,"没有选中亮星。请调低筛选门槛。");
@@ -633,6 +849,10 @@ async function addLayer(src,ctx,stars,opt){
  const sid=await ctrl.suspendHistory({documentID:doc.id,name:"星点柔焦 · 新增独立光晕"});
  let okay=false,output=null,stage='创建柔焦层';
  try{
+  if(opt.repairHalo){
+    stage='评估亮星背景残留';
+    await ensureStarBgEvaluated(src,stars,opt,null,()=>ctx.isCancelled,ctx);
+  }
   const anchor=topAnchor||layer;
   const name='星点柔焦 · #'+layer.id+' · '+stars.length+' 颗'+(opt.model==='psf'?' · PSF 星晕':'');
   const bm=blendConst(opt.blendMode||'screen');
@@ -660,6 +880,8 @@ async function addLayer(src,ctx,stars,opt){
    await putRgbTileSafe(src,doc,output.id,box,4,rgba);count++
   }
   check(count>0,"当前入选的星点强度太低，请调低门槛或增加强度。");
+  stage='创建柔焦剪贴色相/饱和度调整层';
+  await addHaloSaturationClip(doc,output);
   progress(ctx,1,"星点柔焦");okay=true;return output;
  }catch(e){
    if(cancelled(e))throw e;
@@ -917,18 +1139,35 @@ function boostCopy(raw,b,box,opt){
  return out;
 }
 // The overview is for positioning only. Never run the nonlinear core
-// or halo algorithm on resampled stars.
+// or halo algorithm on resampled stars. Falls back to native bit depth if 16->8 scaled read fails (-32005).
 async function locator(src,size){
  const scale=Math.min(1,size/Math.max(src.w,src.h));
  const w=Math.max(1,Math.round(src.w*scale)),h=Math.max(1,Math.round(src.h*scale));
- const {imageData:im}=await getPixelsSafe(src,{documentID:src.doc.id,
-   sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:w,height:h},
-   colorSpace:'RGB',componentSize:8,applyAlpha:true});
- check(im,'无法读取定位图');
+ const baseQ={documentID:src.doc.id,sourceBounds:{left:0,top:0,width:src.w,height:src.h},targetSize:{width:w,height:h},colorSpace:'RGB',applyAlpha:true};
  try{
-   check(im.width>0&&im.height>0&&Math.abs(im.width-w)<=2&&Math.abs(im.height-h)<=2,'定位图尺寸异常，请选择局部倍率。');
-   return {w:im.width,h:im.height,url:'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})};
- }finally{im.dispose()}
+   const {imageData:im}=await getPixelsSafe(src,Object.assign({},baseQ,{componentSize:8}));
+   check(im,'无法读取定位图');
+   try{
+     check(im.width>0&&im.height>0&&Math.abs(im.width-w)<=2&&Math.abs(im.height-h)<=2,'定位图尺寸异常，请选择局部倍率。');
+     return {w:im.width,h:im.height,url:'data:image/jpeg;base64,'+await imaging.encodeImageData({imageData:im,base64:true})};
+   }finally{im.dispose()}
+ }catch(err){
+   if(src.bitDepth!==16)throw err;
+   const {imageData:im}=await getPixelsSafe(src,Object.assign({},baseQ,{componentSize:16}));
+   check(im,'无法读取定位图');
+   try{
+     check(im.width>0&&im.height>0&&Math.abs(im.width-w)<=2&&Math.abs(im.height-h)<=2,'定位图尺寸异常，请选择局部倍率。');
+     const bits=im.componentSize||16,n=im.components||3,max=bits===16?65535:255;
+     const raw=await im.getData(bits===16?{chunky:true,fullRange:true}:{chunky:true});
+     const out=new Uint8Array(im.width*im.height*3);
+     for(let p=0,j=0,o=0;p<im.width*im.height;p++,j+=n,o+=3){
+       out[o]=Math.min(255,Math.round(raw[j]*255/max));
+       out[o+1]=Math.min(255,Math.round(raw[j+1]*255/max));
+       out[o+2]=Math.min(255,Math.round(raw[j+2]*255/max));
+     }
+     return {w:im.width,h:im.height,url:await jpeg(src,out,im.width,im.height)};
+   }finally{im.dispose()}
+ }
 }
 function samplePoint(src,res,c){
  const im=res.imageData,b=res.sourceBounds||{},scale=Math.pow(2,res.level||0);
@@ -1074,6 +1313,11 @@ async function addBoostGroup(src,ctx,chosen,opt){
  const sid=await ctrl.suspendHistory({documentID:doc.id,name:'StarSoft · 新建星点强化组'});
  let okay=false;
  try{
+   if(!opt.allowBrightFloor){
+     progress(ctx,.02,'检测独立星点源分布');
+     const floorDiag=await diagnoseStarSource(src,ctx,{excludeBoost:true,withPreview:false});
+     check(!floorDiag.suspect,floorDiag.summary+' 请在向导内点「检查星点源」确认或选择「仍然继续」。');
+   }
    const items=StarSoft.prepareBoost(chosen,opt);
    const anchor=src.topAnchor||src.layer;
    const nLayers=Math.max(1,Math.min(10,Math.round(opt.layers||3)));
@@ -1088,19 +1332,15 @@ async function addBoostGroup(src,ctx,chosen,opt){
    const iso=multiPass(src);
    let wrote=0;
    const copyStars=async()=>{
-     let total=0,bright=0;
      let ti=0;
      for(const box of tiles){
        progress(ctx,.04+.5*ti/tiles.length,'拷贝缩星后星点  '+(++ti)+' / '+tiles.length);
        const b=opt.core>0?coreBounds(src,box):box;
        const raw=iso?await pixels(src,b,true):await pixels(src,b,false);
-       for(let j=0;j<raw.length;j+=339){total++;if(raw[j]+raw[j+1]+raw[j+2]>3*65535*.095)bright++}
-       check(total<15000||bright/total<.58,'亮底面积过大，请选中独立星点层或星组。');
        const rgb=boostCopy(raw,b,box,opt);
        const any=rgb.some(v=>v!==0);
        await putRgbTileSafe(src,doc,stamp.id,box,3,rgb);if(any)wrote++
      }
-     check(bright/total<.58,'亮底面积过大，请选中独立星点层或星组。');
    };
    if(iso)await withIsolatedStars(src,copyStars,{excludeBoost:true});else await copyStars();
    check(wrote>0,"未读取到缩星后的星点像素，请确认星点组 / 星点层可见。");
@@ -1136,7 +1376,7 @@ async function withBoostHidden(src,fn){
  try{return await fn()}finally{g.visible=true}
 }
 // Read painted coverage at star centers. Never clip the wing to the brush edge.
-async function followBoostMask(src,stars,cache,stopped=null){
+async function followBoostMask(src,stars,cache,stopped=null,onProg=null){
  const pending=new Map();
  for(const s of stars){
    const x=Math.min(src.w-1,Math.max(0,Math.round(s.x))),y=Math.min(src.h-1,Math.max(0,Math.round(s.y)));
@@ -1146,8 +1386,11 @@ async function followBoostMask(src,stars,cache,stopped=null){
    if(!pending.has(key))pending.set(key,{left,top,items:[]});
    pending.get(key).items.push({x,y,id});
  }
+ let pi=0;
+ const totalP=pending.size;
  for(const {left,top,items} of pending.values()){
    if(stopped&&stopped())throw Error('已取消');
+   if(onProg&&totalP>=8)onProg((++pi)/totalP,'读取强化组蒙版  '+pi+' / '+totalP);
    const width=Math.min(512,src.w-left),height=Math.min(512,src.h-top);
    const res=await imaging.getLayerMask({documentID:src.doc.id,layerID:src.boostGroup.id,kind:'user',sourceBounds:{left,top,width,height}});
    const im=res&&res.imageData,b=res&&res.sourceBounds;
@@ -1245,7 +1488,18 @@ async function unifiedDialog(src,data){
  <div style="margin-top:8px;padding:6px 10px;background-color:#27303a;border:1px solid #3a5679;border-radius:4px">
   <sp-body size="XS" id="guide" style="color:#b0d4f8"></sp-body>
  </div>
- <div style="display:flex;flex-direction:row;justify-content:flex-end;margin-top:2px;margin-bottom:4px"><sp-detail id="n"></sp-detail>${isPair?'<sp-button id="swapPair" size="s" variant="secondary">交换原图与去星图</sp-button>':''}</div>
+ <div id="floorWarn" style="display:none;margin-top:6px;padding:7px 10px;background-color:#3a2a18;border:1px solid #d29922;border-radius:4px;flex-direction:row;align-items:center">
+  <img id="starSrcImg" width="72" height="72" style="flex-shrink:0;margin-right:10px;background-color:#090c12;border:1px solid #5a4626">
+  <div style="flex:1">
+   <sp-body size="XS" id="floorWarnTxt" style="color:#ffd88a"></sp-body>
+   <div style="display:flex;flex-direction:row;align-items:center;margin-top:6px">
+    <sp-button size="s" variant="primary" id="floorContinue" style="margin-right:6px">忽略警告 · 仍然继续</sp-button>
+    <sp-button size="s" variant="secondary" id="floorRecheck" style="margin-right:6px">重新检测</sp-button>
+    <sp-button size="s" variant="secondary" quiet id="floorHide">收起</sp-button>
+   </div>
+  </div>
+ </div>
+ <div style="display:flex;flex-direction:row;justify-content:flex-end;align-items:center;margin-top:2px;margin-bottom:4px"><sp-button id="checkStarSrc" size="s" variant="secondary" quiet style="display:none;margin-right:8px">检查星点源</sp-button><sp-detail id="n"></sp-detail>${isPair?'<sp-button id="swapPair" size="s" variant="secondary">交换原图与去星图</sp-button>':''}</div>
 
  <div id="pane1" style="display:none;flex-direction:row;">
   <div id="left1" style="width:528px;flex-shrink:0;margin-right:18px">
@@ -1322,6 +1576,10 @@ async function unifiedDialog(src,data){
    <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;margin-top:8px"><sp-body size="S">柔焦层混合模式</sp-body>${picker('b3','screen')}</div>
    ${row('银河亮星补偿'+selTag,btn('p_auto','通用',3)+btn('p_summer','夏银拱',3)+btn('p_winter','冬银拱',3)+btn('p_off','关闭',0))}
    <div style="margin-top:4px"><sp-checkbox id="only">仅看星点层（临时隐藏银河背景对比）</sp-checkbox></div>
+   <div id="repairBox" style="margin-top:4px">
+    <div><sp-checkbox id="repairHalo" checked>超亮星过渡与偏色修复（自动评估）</sp-checkbox></div>
+    <div id="repairAllBox" style="margin-left:18px;margin-top:2px"><sp-checkbox id="repairAll">全星修复（延伸至全部入选星）</sp-checkbox></div>
+   </div>
    <div id="psfOptions" style="display:none">
     <div><sp-checkbox id="lockCore" checked>紧凑保护星核</sp-checkbox></div>
     <div><sp-checkbox id="adaptive" checked>已有星晕自动减量</sp-checkbox></div>
@@ -1355,10 +1613,30 @@ async function unifiedDialog(src,data){
  const $=key=>d.querySelector('#'+key);
  let softModel='moffat';
  const maskSamples=new Map();
+ const bgEvalCache=new Map();
  let step=(!canStars||isAdj)?1:(src.boostGroup?3:((src.starGroup||(src.clipped&&src.clipped.length))?2:1));
  let i=0,chosen=[],bi=0,bChosen=[],bItems=[],value=null,token=0,busy=false,applied=0,alive=true,cache=null,bcache=null,bgUrl=null;
  let softPreset=initSoftPreset,maskPreset='auto',maskAction=isAdj?'adjust':(isGroupMask?'groupMask':src.splitMode);
  let ready=false,prevChoiceKey='',prevBoostKey='',prevItemsKey='',lastProgUi=0;
+ let allowBrightFloor=false,floorDiag=null,floorPanelOpen=false;
+ function renderFloorPanel(){
+   const box=$('floorWarn');if(!box)return;
+   const curScope=step===2?'s2':'s3';
+   const matchDiag=floorDiag&&(!floorDiag.scope||floorDiag.scope===curScope);
+   const show=Boolean(step>1&&floorPanelOpen&&matchDiag);
+   box.style.display=show?'flex':'none';
+   if(!show)return;
+   const warn=Boolean(floorDiag.suspect&&!allowBrightFloor);
+   box.style.backgroundColor=warn?'#3a2a18':'#1d2a38';
+   box.style.borderColor=warn?'#d29922':'#3a5679';
+   const txt=$('floorWarnTxt');
+   txt.style.color=warn?'#ffd88a':'#c5e1ff';
+   txt.textContent=floorDiag.summary+(allowBrightFloor&&floorDiag.suspect?'（已选择仍然继续）':'');
+   const img=$('starSrcImg');
+   if(floorDiag.previewUrl){img.style.display='block';img.src=floorDiag.previewUrl;}
+   else img.style.display='none';
+   $('floorContinue').style.display=warn?'flex':'none';
+ }
  function setProgress(show,v=0,text=''){
    if(!alive)return;
    const wrap=$('progWrap');if(!wrap)return;
@@ -1509,6 +1787,9 @@ async function unifiedDialog(src,data){
    $('followBox').style.display=src.boostGroup?'block':'none';
    $('fullScanBox').style.display=src.boostGroup?'block':'none';
    $('transitionBox').style.display=src.boostGroup&&$('followMask').checked?'block':'none';
+   $('repairAllBox').style.display=$('repairHalo').checked?'block':'none';
+   $('checkStarSrc').style.display=(step>1&&canStars)?'flex':'none';
+   renderFloorPanel();
    for(const k of [1,2,3]){
      const el=$('st'+k);
      el.variant=step===k?'cta':'secondary';
@@ -1585,6 +1866,9 @@ async function unifiedDialog(src,data){
      range:Number($('size').value)/100,amount:Number($('amt').value)/100,threshold:Number($('sel').value)/10,
      far:Number($('far').value)/100,tint:Number($('tint').value)/100,model:softModel,bgBoost:param('bgboost'),bgBlack,bgGamma:param('bggam'),
      lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),
+     repairHalo:Boolean($('repairHalo').checked),
+     repairAll:Boolean($('repairHalo').checked&&$('repairAll').checked),
+     allowBrightFloor,
      followMask:Boolean(src.boostGroup&&$('followMask').checked),
      transition:Number($('transition').value)/100,
      bgWhite,gradSub:param('grad'),hiProtect:arch.hiProtect,tailTrim:arch.tailTrim,densityGate:arch.densityGate,
@@ -1595,6 +1879,7 @@ async function unifiedDialog(src,data){
    const so=getSoftOpts();
    return {manual,threshold:1.5,limit:Number($('bsel').value),grade:Number($('bgrade').value)/100,feather:Number($('bfea').value)/10,strength:Number($('bgra').value)/100,
      core:Number($('core').value)/100,keep:Number($('keep').value)/100,layers:Math.max(1,Math.min(10,Math.round(Number($('blayers').value)))),blendMode:pickVal('b2','screen'),opacity:Number($('bop').value)/100,
+     allowBrightFloor,
      bgBoost:so.bgBoost,bgBlack:so.bgBlack,bgGamma:so.bgGamma,bgWhite:so.bgWhite,gradSub:so.gradSub,hiProtect:so.hiProtect,tailTrim:so.tailTrim,densityGate:so.densityGate};
  }
  function getMaskOpts(){
@@ -1685,15 +1970,19 @@ async function unifiedDialog(src,data){
    if(choiceKey!==prevChoiceKey){
      const prevStar=chosen[i];
      const candidates=StarSoft.choose(all,opt);
-     chosen=opt.followMask?await followBoostMask(src,candidates,maskSamples,()=>!alive):candidates;
+     try{
+       chosen=opt.followMask?await followBoostMask(src,candidates,maskSamples,()=>!alive,(v,t)=>setProgress(true,v,t)):candidates;
+     }finally{setProgress(false);}
      prevChoiceKey=choiceKey;
      if(prevStar&&chosen.length){
        const keep=chosen.findIndex(s=>Math.hypot(s.x-prevStar.x,s.y-prevStar.y)<4);
        i=keep>=0?keep:0;
      }else i=0;
    }
+   const repCount=opt.repairHalo?chosen.reduce((acc,st)=>acc+(StarSoft.evaluateStarRepair(st,opt).active?1:0),0):0;
+   const repTag=opt.repairHalo?(repCount>0?(' · 自动修复 '+repCount+' 颗'):' · 自动评估无需修复'):'';
    const scanTag=src.boostGroup&&!data.loaded&&data.totalTiles?(' · 仅蒙版白区（跳过 '+(data.skippedTiles||0)+'/'+data.totalTiles+' 块）'):(src.boostGroup?' · 含星点强化组':(src.starGroup?' · 全星组':(useMultiPass?' · 含缩星':'')));
-   $('n').textContent='入选 '+chosen.length+' 颗'+scanTag;
+   $('n').textContent='入选 '+chosen.length+' 颗'+repTag+scanTag;
    if(chosen.length===0){
      $('status').textContent=(src.boostGroup&&!$('fullScan').checked&&data.maskedEmpty)
        ?'强化组蒙版当前为全黑（未点亮主星）。请回 PS 用白笔点亮主星，或开启「扫描全图星点」。'
@@ -1703,6 +1992,10 @@ async function unifiedDialog(src,data){
    i=(i+chosen.length)%chosen.length;
    if(ports[3].map){await showMap(3);ready=opt.amount>0;return}
    const s=chosen[i],box=cropBox(s,3);
+   if(opt.repairHalo){
+     await ensureStarBgEvaluated(src,chosen,opt,bgEvalCache,()=>!alive,null,box,24);
+     if(!alive||applied!==token)return;
+   }
    const needComp=!only||mask,needStar=only||mask;
    const key=[box.x,box.y,box.w,box.h,needComp?1:0,needStar?1:0].join('/');
    if(!cache||cache.key!==key){
@@ -1727,11 +2020,15 @@ async function unifiedDialog(src,data){
      const selT=selActive?' · 选区 '+Math.round((show3.sel||0)*100)+'%':'';
      $('bginfo').textContent=opt.bgBoost>0?'背景 '+bgPct+'% · 权重 '+lvlPct+'% · 增益 ×'+sg+selT:'背景 '+bgPct+'% · 背景补偿已关闭';
      if(opt.model==='psf'&&!mask)$('bginfo').textContent+=' · β '+(opt.adaptive?StarSoft.fitWing(show3).toFixed(2):'固定');
+     if(opt.repairHalo&&!mask){
+       const rev=StarSoft.evaluateStarRepair(show3,opt);
+       $('bginfo').textContent+=rev.active?(' · 修复('+(rev.tags.length?rev.tags.join('+'):'微调')+')'):' · 修复(跳过)';
+     }
    }else{
      $('pos').textContent='自由浏览  ·  中心 X '+Math.round(vc3.x)+'   Y '+Math.round(vc3.y);
      $('bginfo').textContent='当前视野内无入选星（点「居中」回到入选星）';
    }
-   $('status').textContent=mask?'背景色阶权重预览 · 亮区表示补偿生效，青圈标出入选亮星。':(solo?'仅预览光晕 · 亮度放大 4 倍，实际输出按滑块强度。':(only?'星层':'合成')+'局部 · '+(display?'柔焦后':'原图')+'　'+(opt.amount===0?'强度为零，请提高强度。':'新建独立「'+blendLabel(opt.blendMode)+'」柔焦层，不包含背景、不修改下方任何组。'));
+   $('status').textContent=mask?'背景色阶权重预览 · 亮区表示补偿生效，青圈标出入选亮星。':(solo?'仅预览光晕 · 亮度放大 4 倍，实际输出按滑块强度。':(only?'星层':'合成')+'局部 · '+(display?'柔焦后':'原图')+'　'+(opt.amount===0?'强度为零，请提高强度。':'新建独立「'+blendLabel(opt.blendMode)+'」柔焦层（附剪贴「色相/饱和度」调整层可自由调饱和度），不包含背景、不修改下方任何组。'));
    ready=opt.amount>0;
  }
  let activePreview,loadErr=null;
@@ -1747,19 +2044,58 @@ async function unifiedDialog(src,data){
        const wantMasked=step===3&&Boolean(src.boostGroup)&&!$('fullScan').checked;
        const needMode=step===1?'mask':(wantMasked?'masked':'full');
        const isReady=needMode==='mask'?data.maskLoaded:(needMode==='masked'?(data.maskedLoaded||data.loaded):data.loaded);
+       const curScope=step===2?'s2':'s3';
+       if(step===2&&manual&&!allowBrightFloor&&!data.floorCheckedScopes.has('s2')&&typeof data.diagnose==='function'){
+         if(!data.floorWarns.s2){
+           const fd=await data.diagnose(true,false);
+           if(!alive)break;
+           if(fd.suspect){data.floorWarns.s2=fd;floorDiag=fd;floorPanelOpen=true;renderFloorPanel();}
+           else data.floorCheckedScopes.add('s2');
+         }
+         if(data.floorWarns.s2&&!allowBrightFloor){
+           floorDiag=data.floorWarns.s2;floorPanelOpen=true;renderFloorPanel();
+           $('status').textContent='检测到可疑亮底，请核对上方星点源预览后排查图层，或点「忽略警告 · 仍然继续」。';
+           ready=false;continue;
+         }
+       }
        if(!(step===2&&manual)&&!isReady){
+         const activeWarn=step>1?data.floorWarns[curScope]:null;
+         if(activeWarn&&!allowBrightFloor){
+           floorDiag=activeWarn;floorPanelOpen=true;renderFloorPanel();
+           $('status').textContent='检测到可疑亮底，请核对上方星点源预览后排查图层，或点「忽略警告 · 仍然继续」。';
+           ready=false;continue;
+         }
          if(loadErr&&loadErr.key===needMode){$('status').textContent='预览失败：'+loadErr.msg;ready=false;continue;}
          const firstLoad=!data.maskLoaded;
          setProgress(true,.02,needMode==='mask'?'正在分析银河背景…':(needMode==='masked'?'正在检测强化组蒙版白区…':'正在扫描全图星点…'));
-         try{await data.load(needMode);loadErr=null;}
+         try{await data.load(needMode,allowBrightFloor,curScope);loadErr=null;}
          catch(e){loadErr={key:needMode,msg:errorText(e)};throw e;}
          finally{setProgress(false);}
          if(!alive)break;
+         const postWarn=step>1?data.floorWarns[curScope]:null;
+         if(postWarn&&!allowBrightFloor){
+           floorDiag=postWarn;floorPanelOpen=true;renderFloorPanel();
+           $('status').textContent='检测到可疑亮底，请核对上方星点源预览后排查图层，或点「忽略警告 · 仍然继续」。';
+           ready=false;continue;
+         }
          all=data.all;bgField=data.bgField;prevChoiceKey='';prevBoostKey='';
          initSoftPreset=StarSoft.suggestPreset(all);
          if(firstLoad)applyMaskPreset('auto');
          if((data.loaded||data.maskedLoaded)&&softPreset!=='custom')applySoftPreset(maskPreset==='custom'||maskPreset==='auto'?initSoftPreset:maskPreset);
          update();continue;
+       }
+       if(step===3&&isReady&&!allowBrightFloor&&!data.floorCheckedScopes.has('s3')&&typeof data.diagnose==='function'){
+         if(!data.floorWarns.s3){
+           const fd=await data.diagnose(false,false);
+           if(!alive)break;
+           if(fd.suspect){data.floorWarns.s3=fd;floorDiag=fd;floorPanelOpen=true;renderFloorPanel();}
+           else data.floorCheckedScopes.add('s3');
+         }
+         if(data.floorWarns.s3&&!allowBrightFloor){
+           floorDiag=data.floorWarns.s3;floorPanelOpen=true;renderFloorPanel();
+           $('status').textContent='检测到可疑亮底，请核对上方星点源预览后排查图层，或点「忽略警告 · 仍然继续」。';
+           ready=false;continue;
+         }
        }
        if(step===1)await refreshMask();
        else if(step===2)await refreshBoost();
@@ -1808,6 +2144,7 @@ async function unifiedDialog(src,data){
    const p=JSON.parse(localStorage.getItem('starsoft.070')||localStorage.getItem('starsoft.060')||localStorage.getItem('starsoft.053')||localStorage.getItem('starsoft.052')||localStorage.getItem('starsoft.051')||'{}');
    if(p.model==='psf')softModel='psf';
    $('lockCore').checked=p.lockCore!==false;$('adaptive').checked=p.adaptive!==false;
+   $('repairHalo').checked=p.repairHalo!==false;$('repairAll').checked=Boolean(p.repairAll);
    for(const k of prefs)if(Number.isFinite(p[k]))$(k).value=p[k];
    if(!Number.isFinite(p.blayers)&&p.layers>=1&&p.layers<=10)$('blayers').value=p.layers;
    for(const id of ['b2','b3'])if(BLEND_ORDER.includes(p[id]))setPick(id,p[id]);
@@ -1817,7 +2154,37 @@ async function unifiedDialog(src,data){
  const on=(id,ev,fn)=>{const el=$(id);if(el)el.addEventListener(ev,fn)};
  on('classic','click',()=>{softModel='moffat';update()});
  on('psf','click',()=>{softModel='psf';update()});
- for(const id of ['lockCore','adaptive'])on(id,'change',update);
+ for(const id of ['lockCore','adaptive','repairHalo','repairAll'])on(id,'change',update);
+ on('floorContinue','click',()=>{
+   allowBrightFloor=true;floorPanelOpen=false;data.floorWarns={};loadErr=null;renderFloorPanel();update();
+ });
+ on('floorHide','click',()=>{floorPanelOpen=false;renderFloorPanel();});
+ const runInspectStarSrc=async()=>{
+   if(busy||!alive||typeof data.diagnose!=='function')return;
+   busy=true;
+   try{
+     const sc=step===2?'s2':'s3';
+     $('status').textContent='正在读取全图独立星点源…';
+     const fd=await data.diagnose(step===2,true);
+     if(!alive)return;
+     floorDiag=fd;floorPanelOpen=true;
+     if(fd.suspect&&!allowBrightFloor){data.floorWarns[sc]=fd;}
+     else{delete data.floorWarns[sc];data.floorCheckedScopes.add(sc);}
+     renderFloorPanel();
+     $('status').textContent=fd.suspect&&!allowBrightFloor?'检测到可疑亮底，请核对星点源预览后排查图层或点「仍然继续」。':'独立星点源检查完成。';
+   }catch(e){if(alive)$('status').textContent='星点源检查失败：'+errorText(e);}
+   finally{busy=false;if(alive)for(const id of ['apply','dabGroup','dabTiff'])$(id).disabled=!ready;}
+   if(alive&&!ready&&(!floorDiag||!floorDiag.suspect||allowBrightFloor))update();
+ };
+ on('checkStarSrc','click',()=>{
+   const curScope=step===2?'s2':'s3';
+   if(floorPanelOpen&&floorDiag&&floorDiag.scope===curScope&&(!floorDiag.suspect||allowBrightFloor)){floorPanelOpen=false;renderFloorPanel();return;}
+   runInspectStarSrc();
+ });
+ on('floorRecheck','click',()=>{
+   const sc=step===2?'s2':'s3';
+   allowBrightFloor=false;delete data.floorWarns[sc];data.floorCheckedScopes.delete(sc);runInspectStarSrc();
+ });
  on('followMask','change',()=>{
    if(src.boostGroup&&!$('followMask').checked&&!$('fullScan').checked)$('fullScan').checked=true;
    prevChoiceKey='';update();
@@ -1829,7 +2196,7 @@ async function unifiedDialog(src,data){
  if(isPair)on('swapPair','click',()=>{
    if(busy)return;
    swapPair(src);src.pairCertain=true;
-   data.loaded=data.maskLoaded=data.maskedLoaded=false;data.scannedKeys=new Set();bgUrl=null;loadErr=null;update();
+   data.loaded=data.maskLoaded=data.maskedLoaded=false;data.scannedKeys=new Set();bgEvalCache.clear();bgUrl=null;loadErr=null;update();
  });
  for(const k of [1,2,3])on('st'+k,'click',()=>{if(k===1||canStars){step=k;loadErr=null;update()}});
  for(const k of [1,2,3])on('adv'+k+'btn','click',()=>{adv[k]=!adv[k];syncUI()});
@@ -1951,7 +2318,7 @@ async function unifiedDialog(src,data){
  on('reset','click',()=>{
    if(step===1){applyMaskPreset('auto');setPick('b1',defB1);view1='mask';if(isAdj)$('mprot').value=78;}
    else if(step===2){resetPort(2);ports[2].pan=false;ports[2].zoom=1;manual=true;dab=null;sampleIndex=0;$('blayers').value=3;$('core').value=0;$('keep').value=60;$('bsel').value=30;$('bgrade').value=60;$('bfea').value=20;$('bgra').value=70;$('bop').value=100;setPick('b2','screen');view2='fx';}
-   else{resetPort(3);ports[3].pan=false;ports[3].zoom=1;softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;if(src.boostGroup){$('followMask').checked=!$('fullScan').checked;}else{$('followMask').checked=false;}$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('transition').value=50;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
+   else{resetPort(3);ports[3].pan=false;ports[3].zoom=1;softModel='moffat';$('lockCore').checked=true;$('adaptive').checked=true;$('repairHalo').checked=true;$('repairAll').checked=false;if(src.boostGroup){$('followMask').checked=!$('fullScan').checked;}else{$('followMask').checked=false;}$('far').value=28;$('tint').value=95;$('amt').value=240;$('size').value=125;$('sel').value=40;$('transition').value=50;$('only').checked=false;setPick('b3','screen');view3='on';if(canStars)applySoftPreset(initSoftPreset);}
    update();
  });
  for(const action of ['dabGroup','dabTiff'])on(action,'click',()=>{
@@ -1964,7 +2331,7 @@ async function unifiedDialog(src,data){
    if(step===1)value={action:'mask',opt:getMaskOpts()};
    else if(step===2)value={action:'boost',chosen:manual?[]:bChosen,opt:getBoostOpts()};
    else value={action:'soft',chosen,opt:getSoftOpts()};
-   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),layers:Number($('blayers').value),b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.070',JSON.stringify(p))}catch(_){}
+   try{const p={model:softModel,lockCore:Boolean($('lockCore').checked),adaptive:Boolean($('adaptive').checked),repairHalo:Boolean($('repairHalo').checked),repairAll:Boolean($('repairAll').checked),layers:Number($('blayers').value),b2:pickVal('b2','screen'),b3:pickVal('b3','screen')};for(const k of prefs)p[k]=Number($(k).value);localStorage.setItem('starsoft.070',JSON.stringify(p))}catch(_){}
    d.close('apply');
  });
  on('cancel','click',()=>{alive=false;d.close('cancel')});
@@ -1980,7 +2347,6 @@ async function unifiedDialog(src,data){
 // Isolated previews temporarily change layer visibility and blend modes.
  // Keep their history separate from the single user-facing output operation.
 async function previewChoice(src,data,ctx){
- if(!multiPass(src)&&!(src.adjustLayer&&!src.adjustLayer.visible)&&!visibleHaloSiblings(src).length)return await unifiedDialog(src,data);
  const ctrl=ctx.hostControl;
  const sid=await ctrl.suspendHistory({documentID:src.doc.id,name:'StarSoft · 临时预览'});
  try{return await unifiedDialog(src,data)}
@@ -1990,7 +2356,7 @@ async function previewChoice(src,data,ctx){
 async function starMain(ctx){
  const src=detectContext();
  if(src.splitMode==='difference')await identifyPair(src,ctx);
- const data={all:[],bgField:StarSoft.createBgField(src.w,src.h,256),selActive:hasSelection(src.doc),scannedKeys:new Set(),maskedLoaded:false,loaded:false,maskLoaded:false,maskedEmpty:false,totalTiles:0,skippedTiles:0,onProgress:null};
+ const data={all:[],bgField:StarSoft.createBgField(src.w,src.h,256),selActive:hasSelection(src.doc),scannedKeys:new Set(),maskedLoaded:false,loaded:false,maskLoaded:false,maskedEmpty:false,floorCheckedScopes:new Set(),floorWarns:{},totalTiles:0,skippedTiles:0,onProgress:null};
  const previewCtx={
    get isCancelled(){return data.closed||ctx.isCancelled},
    reportProgress(p){
@@ -1998,15 +2364,24 @@ async function starMain(ctx){
      if(typeof data.onProgress==='function')data.onProgress(p);
    }
  };
- data.load=async(mode='full')=>{
+ data.diagnose=async(excludeBoost=false,withPreview=true)=>diagnoseStarSource(src,previewCtx,{excludeBoost,withPreview});
+ data.load=async(mode='full',allowBrightFloor=false,scope='s3')=>{
    const req=mode===true?'mask':((mode===false||mode===undefined)?'full':mode);
    const eff=(req==='masked'&&!src.boostGroup)?'full':req;
    const done=eff==='mask'?data.maskLoaded:(eff==='masked'?(data.maskedLoaded||data.loaded):data.loaded);
    if(!done){
      const res=await analyzeAll(src,previewCtx,eff==='mask',data.maskLoaded?data.bgField:null,{
-       maskedOnly:eff==='masked',prevAll:data.all,scannedKeys:data.scannedKeys
+       maskedOnly:eff==='masked',prevAll:data.all,scannedKeys:data.scannedKeys,
+       allowBrightFloor,floorChecked:data.floorCheckedScopes.has(scope),excludeBoost:scope==='s2'
      });
      Object.assign(data,res);
+     if(res.floorWarn&&!allowBrightFloor){
+       data.floorWarns[scope]=res.floorWarn;
+       if(res.bgField&&res.bgField.finalized)data.maskLoaded=true;
+       return data;
+     }
+     delete data.floorWarns[scope];
+     if(eff!=='mask')data.floorCheckedScopes.add(scope);
      data.maskLoaded=true;
      if(eff==='masked')data.maskedLoaded=true;
      if(eff==='full'||res.isFull){data.loaded=true;data.maskedLoaded=true;}
