@@ -1117,7 +1117,7 @@ async function applyMaskOrSplit(src,ctx,bgField,opt){
    let baseStar=src.baseStar||src.layer;
    if(src.splitMode==='difference'){
      baseStar=await doc.createLayer(C.LayerKind.NORMAL,{name:'原始星点',blendMode:C.BlendMode.NORMAL,opacity:100});
-     await baseStar.move(src.topAnchor,C.ElementPlacement.PLACEBEFORE);
+     await placeAboveAnchor(doc,baseStar,src.topAnchor);
      let ti=0,hasSignal=false;
      for(const box of tiles){
        progress(ctx,.42+.28*ti/tiles.length,'差值提取星层  '+(++ti)+' / '+tiles.length);
@@ -1146,12 +1146,13 @@ async function applyMaskOrSplit(src,ctx,bgField,opt){
    if(!/^原始星点/.test(baseStar.name))baseStar.name='原始星点 · '+baseStar.name;
    baseStar.visible=false;
 
-   const bKey=BLENDS[opt.blendMode]?opt.blendMode:'dodge';
+   const bKey=BLENDS[opt.blendMode]?opt.blendMode:'linearDodge';
+   const bConst=blendConst(bKey);
    const group=await doc.createLayerGroup({
-     name:'星点分层塑型组 · '+blendLabel(bKey),blendMode:blendConst(bKey),opacity:100,fromLayers:[innerLayer,outerLayer,baseStar]
+     name:'星点分层塑型组 · '+blendLabel(bKey),blendMode:bConst,opacity:100,fromLayers:[innerLayer,outerLayer,baseStar]
    });
    if(src.splitMode==='difference'){
-     group.blendMode=blendConst(bKey);
+     group.blendMode=bConst;
      group.visible=true;
      baseStar.visible=false;
      outerLayer.visible=innerLayer.visible=true;
@@ -1167,6 +1168,9 @@ async function applyMaskOrSplit(src,ctx,bgField,opt){
    if(ord.iBase>=0&&ord.iOut>=0&&ord.iBase<ord.iOut)await outerLayer.move(baseStar,C.ElementPlacement.PLACEBEFORE);
 
    await writeMaskTiles(doc,innerLayer.id,maskGrid,bgField,bitDepth,0,ctx,.70,.29,'写入银河色阶蒙版');
+   if(group.blendMode!==bConst)group.blendMode=bConst;
+   baseStar.visible=false;
+   outerLayer.visible=innerLayer.visible=true;
    progress(ctx,1,"三层星点塑型组已建立");
    okay=true;
    return {group,innerLayer,outerLayer,baseStar};
@@ -1652,7 +1656,7 @@ async function unifiedDialog(src,data){
    <sp-detail id="scale${k}" style="margin-left:6px"></sp-detail>
  </div>
  <sp-body size="XS" id="tool${k}" style="margin-top:3px">左拖放大 · 右拖缩小 · 按住眼睛对比</sp-body>`;
- const defB1='dodge';
+ const defB1='linearDodge';
  const d=document.createElement('dialog');
  if(d.style){d.style.padding='12px 16px';d.style.height='100%'}
  d.innerHTML=`<div id="work" style="padding:6px 16px;width:928px;height:768px;overflow:auto;">

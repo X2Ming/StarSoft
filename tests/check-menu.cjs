@@ -2104,6 +2104,22 @@ assert.equal(typeof starSoftCmd, 'function');
             ps.imaging.getLayerMask = prevGetMask6;
             ps.action.batchPlay = origBatchMask;
           }
+
+          // (6E) Step 1 default blend mode must be Linear Dodge (Add) — exact additive inverse of Difference separation!
+          {
+            const applySplitFn = vm.runInNewContext('applyMaskOrSplit', api);
+            const rawSt = makeLayer(945, '初始星层', { visible: true });
+            layerBuffers.set(945, sourcePixel);
+            doc.layers = [rawSt, starlessLayer];
+            doc.activeLayers = [rawSt];
+            const srcDefB1 = pick();
+            const bgDef = E.createBgField(w, h, 64);
+            E.finalizeBgField(bgDef);
+            const resDef = await applySplitFn(srcDefB1, { isCancelled: false, reportProgress() {}, hostControl: { async suspendHistory() { return 1; }, async resumeHistory() {} } }, bgDef, Object.assign({}, E.resolvePreset('auto', bgDef), { maskAction: 'single' }));
+            assert.equal(resDef.group.blendMode, 'LinearDodge', 'Step 1 default group blendMode must be LinearDodge (Add)');
+            assert.ok(resDef.group.name.includes('线性减淡(添加)'), 'Step 1 default group name must reflect 线性减淡(添加)');
+            assert.equal(resDef.baseStar.visible, false, 'Backup original star layer must remain hidden after grouping');
+          }
           } finally {
             ps.imaging.getLayerMask = origGetMask6;
           }
