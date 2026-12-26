@@ -182,7 +182,8 @@ const StarSoft = (()=>{
        if(ha)s.ha=sampleGrid(ha,gw,gh,w,h,s.x,s.y);
      }
      s.bgGrad=sampleGrid(grad,gw,gh,w,h,s.x,s.y);
-     if(sel)s.sel=sampleGrid(sel,gw,gh,w,h,s.x,s.y);
+     // A real center sample takes precedence over the coarse background grid.
+     if(sel&&s.sel===undefined)s.sel=sampleGrid(sel,gw,gh,w,h,s.x,s.y);
    }
    return stars;
  }
@@ -874,7 +875,7 @@ const StarSoft = (()=>{
        rDec(s.trust,1000),rDec(s.quality,1000),rDec(s.balance,1000),
        ...(s.color||[1,1,1]).map(c=>rDec(c,1000))]);
  }
- function matchReferences(stars,rows){
+ function matchReferences(stars,rows,field=null){
    if(!Array.isArray(rows)||!rows.length||rows.length>MAX_REFERENCE_ROWS)return 0;
    const grid=new Map();
    for(const a of rows){
@@ -884,6 +885,9 @@ const StarSoft = (()=>{
      if(!grid.has(key))grid.set(key,[]);
      grid.get(key).push(a);
    }
+   // Calibrate once from the validated pre-shrink field, independent of the
+   // current selection, threshold, scanned tiles and painted boost mask.
+   if(field)field.filterScale=filterScale(rows.map(a=>a[3]).filter(power=>power>28));
    const pairs=new Map();
    for(const s of stars){
      const ix=Math.floor(s.x/32),iy=Math.floor(s.y/32);
@@ -942,7 +946,7 @@ const StarSoft = (()=>{
      const refPower=opt.natural&&s.reference&&s.reference.trust>.25?s.reference.power:0;
      const byPower=refPower>0&&!opt.followMask;
      if(s.r<1.65&&!byPower)continue;
-     if(opt.natural&&s.sel===0)continue;
+     if(s.sel===0)continue;
      if(byPower?refPower>28:c.scoreEff>threshold){
        // Do not change eligibility or the user's painted mask. Re-rank competing
        // automatic dabs gently and preserve contrast among clipped bright peaks.
@@ -957,8 +961,8 @@ const StarSoft = (()=>{
          pEff:c.pEff,scoreEff:c.scoreEff*rank,contrast,bgEff:c.bg,bgWeight:c.eff,bgLvl:c.lvl,
          screenGain:c.screenGain,rangeScale:c.rangeScale*(1+.32*middle),haKeep:c.haKeep,
          haloGain:1+1.15*middle,
-         select:byPower?smooth(0,.39,Math.log(refPower/28)/Math.log(645/28))*
-           (.38+.62*smooth(.05,.65,ref.trust)):smooth(threshold,threshold*1.8,c.scoreEff)
+          select:clip(s.sel===undefined?1:s.sel)*(byPower?smooth(0,.39,Math.log(refPower/28)/Math.log(645/28))*
+            (.38+.62*smooth(.05,.65,ref.trust)):smooth(threshold,threshold*1.8,c.scoreEff))
        }));
      }
    }
@@ -1459,6 +1463,16 @@ const StarSoft = (()=>{
    3:{amt:340,size:115,swell:110},
    4:{amt:480,size:125,swell:120}
  };
+ // Without a verified pre-shrink field, keep the same absolute anchors even
+ // when a manual mask adds the fourth star or the user changes the threshold.
+ const DEFAULT_FILTER_SCALE={loLog:Math.log(20),logSpan:Math.log(580)-Math.log(20)};
+ function filterScale(energies){
+   const logs=energies.filter(e=>Number.isFinite(e)&&e>0).map(e=>Math.log(e)).sort((a,b)=>a-b);
+   if(logs.length<4)return DEFAULT_FILTER_SCALE;
+   const hi=logs[Math.floor((logs.length-1)*.96)];
+   const loLog=Math.min(logs[Math.floor((logs.length-1)*.08)],hi-1.8);
+   return {loLog,logSpan:Math.max(1.8,hi-loLog)};
+ }
  // Optical Diffusion Filter ("柔焦镜" / LEE Soft #1-#4 physics):
  // Deliberately allows magnitude-graded pearly core swelling (controllable via coreSwell 0..200%),
  // paired with resolution-invariant log-energy hierarchy, vivid zero-white-wash jewel star shoulders,
@@ -1475,11 +1489,10 @@ const StarSoft = (()=>{
    const energyOf=s=>s.reference&&s.reference.power>0
      ?s.reference.power
      :Math.max(1,(s.flux||(s.r*s.r*Math.max(.1,s.p)*3.4))/Math.max(.32,1-clip(s.bg||0)));
-   const logs=stars.map(s=>Math.log(Math.max(1,energyOf(s)))).sort((a,b)=>a-b);
-   const nL=logs.length;
-   const hiLog=nL>=4?logs[Math.min(nL-1,Math.floor((nL-1)*.96))]:Math.log(580);
-   const loLog=nL>=4?Math.min(logs[Math.floor((nL-1)*.08)],hiLog-1.8):Math.log(20);
-   const logSpan=Math.max(1.8,hiLog-loLog);
+   const {loLog,logSpan}=opt.filterScale||DEFAULT_FILTER_SCALE;
+   // Fade the whole profile, including its nonzero optical floors, below grade 1.
+   const lowFade=1-(1-clip(amount/1.4))**2;
+   const openCore=smooth(0,.45,swellCtrl);
 
    const f=clip(amount/4.8);
    const over=Math.max(0,amount-4.8);
@@ -1522,20 +1535,20 @@ const StarSoft = (()=>{
      const moatW=useRep?ev.moatW*smooth(.15,.90,amount):0;
      const posW=useRep?ev.posW:0;
      const moatCap=bm==='dodge'?.04:.065;
-     const gateIn=swellCtrl>.05?0:(.48-.12*cliffW);
-     const gateOut=swellCtrl>.05?.01:(.96+cliffW*(.70-.96));
+     const gateIn=.48-.12*cliffW;
+     const gateOut=.96+cliffW*(.70-.96);
      const lutLen=Math.ceil(cutMult*range*64)+2;
      const lutR=new Float32Array(lutLen),lutG=new Float32Array(lutLen),lutB=new Float32Array(lutLen);
      for(let k=0;k<lutLen;k++){
        const t=k/64;
-       if(swellCtrl<=.05&&t<=gateIn)continue;
+       if(!openCore&&t<=gateIn)continue;
        const taper=haloTaper(t/(cutMult*range));
        let gBody=0;
-       if(swellCtrl>.02){
+       if(swellCtrl>0){
          const uB=t/Math.max(.35,rBody);
          gBody=clip(swellAmp*envBody*.96*Math.exp(-.693*Math.pow(uB,2.25))*taper);
        }
-       const hGate=swellCtrl>.05?1:smooth(gateIn,gateOut,t);
+       const hGate=openCore+(1-openCore)*smooth(gateIn,gateOut,t);
        const gSh=clip(kShoulder*envHalo*Math.exp(-.5*(t/sigSh)**2)*hGate*taper);
        const gOut=clip(kOuter*Math.pow(haloPower,.22)*envHalo*Math.pow(1+(t/sigOut)**2,-2.15)*hGate*taper);
        // Natural pearly-white hot center inside swollen core, transitioning promptly to 100% pure vivid star color on the shoulder!
@@ -1565,7 +1578,7 @@ const StarSoft = (()=>{
            }
          }
        }
-       lutR[k]=clip(hr);lutG[k]=clip(hg);lutB[k]=clip(hb);
+       lutR[k]=lowFade*clip(hr);lutG[k]=lowFade*clip(hg);lutB[k]=lowFade*clip(hb);
      }
      for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
        const dy2=(j-v)*(j-v);
@@ -1581,7 +1594,7 @@ const StarSoft = (()=>{
        }
      }
    }
-   if(swellCtrl<=.05){
+   if(openCore<1){
      for(const s of stars){
        const selW=clip(s.select===undefined?1:s.select);
        if(selW<=0)continue;
@@ -1592,7 +1605,7 @@ const StarSoft = (()=>{
        for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
          for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
            const z=smooth(inner,outer,Math.hypot(i-u,j-v)/r);
-           const keepHalo=1-selW*(1-z);
+           const keepHalo=1-(1-openCore)*selW*(1-z);
            if(keepHalo<1)for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]*=keepHalo;
          }
        }
@@ -2364,7 +2377,7 @@ const StarSoft = (()=>{
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
  return {
-   measureReferences,prepareField,naturalCurves,shrinkPreview,protectionTile,referenceRows,matchReferences,
+   measureReferences,prepareField,naturalCurves,shrinkPreview,protectionTile,referenceRows,matchReferences,filterScale,
    protectRGB,boostPixels,corePad,HALO_CUT,FILTER_GRADES,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,differenceTile,
    resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,

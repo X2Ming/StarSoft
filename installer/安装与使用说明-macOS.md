@@ -1,4 +1,4 @@
-# macOS 安装与使用 · StarSoft 0.8.5
+# macOS 安装与使用 · StarSoft 0.8.6
 
 > 适用版本：**Adobe Photoshop 2024 / 2025 / 2026（v25.0 及以上，Apple Silicon M 芯片与 Intel Mac 通用）**。纯 JavaScript UXP 插件，无需任何额外依赖。
 
@@ -13,12 +13,12 @@
      /Applications/Adobe Photoshop 2026/Plug-ins/com.xming.starsoft.local/manifest.json
      ```
 3. **完全退出 Photoshop（`Command + Q`）后重新打开**；
-4. 在顶部菜单打开 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导**，确认标题版本为 `0.8.5`。
+4. 在顶部菜单打开 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导**，确认标题版本为 `0.8.6`。
 
 > 再次打开时，可用 **增效工具 → StarSoft 星点柔焦 → StarSoft 启动面板 → 打开三步向导**。若菜单暂时变灰，可用 **文件 → 脚本 → 浏览** 运行包内的 `StarSoft.psjs`。选中「星点分层塑型组」或其下方首张可见背景图片即可继续。预览会标出背景名称，跳过隐藏图层和调整层。
 
 ### 其他备用方式
-- **方式 B（Creative Cloud 安装）**：直接双击包内的 **`StarSoft-0.8.5.ccx`** 安装，重启 Photoshop（请勿与本地 `Plug-ins` 文件夹同时安装多个版本）。
+- **方式 B（Creative Cloud 安装）**：直接双击包内的 **`StarSoft-0.8.6.ccx`** 安装，重启 Photoshop（请勿与本地 `Plug-ins` 文件夹同时安装多个版本）。
 - **方式 C（免安装单文件脚本）**：菜单点 **文件 → 脚本 → 浏览…**，直接选中 **`StarSoft.psjs`** 运行。
 
 *卸载：删除 `/Applications/Adobe Photoshop 2026/Plug-ins/com.xming.starsoft.local`（或通过 Creative Cloud 插件管理卸载）并 `Command + Q` 完全退出重启 Photoshop。*

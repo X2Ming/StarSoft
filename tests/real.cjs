@@ -26,4 +26,19 @@ assert.ok(dabs.length&&dabs.length===Math.min(30,stars.length));
 const mask=E.renderBoostMaskF(dabs,b);
 for(const a of dabs)assert.ok(Math.abs(mask[a.y*b.w+a.x]-.7)<1e-5);
 assert.deepEqual(E.compositeBoost(bg,rgb,E.renderBoostMaskF([],b)),bg);
+// An unrelated dab must not brighten the first star of the 4283 crop.
+if(real){
+ const opt={model:'filter',threshold:1.5,transition:.5,followMask:true,amount:2.4,
+   range:1.05,coreSwell:1,tint:.85,blendMode:'screen'};
+ const selected=E.choose(cat,opt).slice(0,4);
+ assert.equal(selected.length,4);
+ const first=selected[0],last=selected[3];
+ const patch={x:Math.round(first.x)-20,y:Math.round(first.y)-20,w:41,h:41};
+ const initial=E.paint(selected.slice(0,3),patch,opt).rgb;
+ assert.ok(initial.some(Boolean));
+ for(const mask of [.01,1]){
+   const next=E.paint([...selected.slice(0,3),{...last,select:last.select*mask}],patch,opt).rgb;
+   assert.deepEqual(next,initial,'4283 first star changed when painting an unrelated fourth star');
+ }
+}
 console.log(real?'Real crop':'Synthetic field',{detected:cat.length,eligible:stars.length,dabs:dabs.length});

@@ -93,8 +93,47 @@ for(const model of ['moffat','psf','filter']){
  const fBox={x:0,y:0,w:480,h:200};
  const fZero=E.paint(fStars,fBox,{model:'filter',amount:0,range:1.2,tint:.90});
  assert.equal(fZero.touched,false);
- const fSwell=E.paint(fStars,fBox,{model:'filter',amount:3.4,range:1.15,coreSwell:1.1,tint:.90}).rgb;
- const fTight=E.paint(fStars,fBox,{model:'filter',amount:3.4,range:1.15,coreSwell:0,tint:.90}).rgb;
+ const frameScale=factor=>E.filterScale(fStars.map(s=>factor*s.flux/(1-s.bg)));
+ const base={model:'filter',amount:3.4,range:1.15,coreSwell:1.1,tint:.90,filterScale:frameScale(1)};
+ const fSwell=E.paint(fStars,fBox,base).rgb;
+ const fTight=E.paint(fStars,fBox,{...base,coreSwell:0}).rgb;
+ // No renormalization at 3 -> 4 or when a distant star's mask changes.
+ const mid={x:210,y:90,w:21,h:21};
+ const refs=fStars.map(s=>[s.x,s.y,s.r,s.flux*4,1,1,0,...s.color]);
+ const field={};
+ const matched=fStars.map(s=>({...s}));
+ assert.equal(E.matchReferences(matched,refs,field),4);
+ assert.deepEqual(field.filterScale,E.filterScale(refs.map(a=>a[3])));
+ for(const [sample,scale] of [[fStars,undefined],[matched,field.filterScale]]){
+   const render=list=>E.paint(list,mid,{...base,filterScale:scale}).rgb;
+   const before=render(sample.slice(0,3));
+   assert.ok(before.some(Boolean));
+   for(const select of [.01,1])assert.deepEqual(render([...sample.slice(0,3),{...sample[3],select}]),before);
+ }
+ // With a PS selection, the exact center sample beats a coarse grid cell.
+ const selectionStars=[{...fStars[0],sel:0},{...fStars[1],sel:1}];
+ const grid=E.createBgField(480,200,8);
+ grid.sel=new Float32Array(grid.gw*grid.gh).fill(.5);
+ E.attachBgField(selectionStars,grid);
+ for(const natural of [true,false]){
+   assert.deepEqual(E.choose(selectionStars,{natural,threshold:1.5}).map(s=>s.x),[220]);
+   const feathered=E.choose([{...selectionStars[1],sel:.25}],{natural,threshold:1.5});
+   assert.equal(feathered[0].select,.25);
+   assert.equal(E.prepareBoost(feathered,{strength:1})[0].weight,.25);
+ }
+ const profile=(amount,coreSwell)=>E.paint([fStars[0]],{x:100,y:100,w:12,h:1},
+   {...base,amount,coreSwell}).rgb;
+ assert.ok(Math.max(...profile(.01,1))<65535*.012);
+ for(const vary of [i=>profile(i/100,1),i=>profile(2.4,i/100)]){
+   let last=vary(0);
+   for(let i=1;i<=145;i++){
+     const next=vary(i);
+     for(let j=0;j<next.length;j++){
+       assert.ok(Math.abs(next[j]-last[j])<.04*65535,'abrupt filter transition at '+i+'%, sample '+j);
+     }
+     last=next;
+   }
+ }
  // Active coreSwell=1.1 swells primary core smoothly (>0.65 at center); coreSwell=0 keeps center strictly 0!
  assert.ok(fSwell[(100*480+100)*3+2]>40000,'filter coreSwell>0 deliberately creates plump pearly primary core');
  assert.equal(fTight[(100*480+100)*3+2],0,'filter coreSwell=0 keeps star center strictly zero');
@@ -105,11 +144,11 @@ for(const model of ['moffat','psf','filter']){
  const eBig=haloSum(fSwell,100,100,11,50),eSmall=haloSum(fSwell,400,100,3,25);
  assert.ok(eBig>eSmall*15,`filter model must preserve strong magnitude hierarchy (${(eBig/Math.max(1e-3,eSmall)).toFixed(1)}x)`);
  // Resolution invariance: multiplying ALL fluxes by 4x (e.g. 45MP -> 180MP) produces identical output!
- const f4x=E.paint(fStars.map(s=>({...s,flux:s.flux*4})),fBox,{model:'filter',amount:3.4,range:1.15,coreSwell:1.1,tint:.90}).rgb;
+ const f4x=E.paint(fStars.map(s=>({...s,flux:s.flux*4})),fBox,{...base,filterScale:frameScale(4)}).rgb;
  assert.deepEqual(fSwell,f4x,'filter model must be 100% invariant to global camera/resolution flux scaling');
  // Tile seam exactness across x=128 split (0 / 65535 error)
- const leftT=E.paint(fStars,{x:0,y:0,w:128,h:200},{model:'filter',amount:3.4,range:1.15,coreSwell:1.1,tint:.90}).rgb;
- const rightT=E.paint(fStars,{x:128,y:0,w:352,h:200},{model:'filter',amount:3.4,range:1.15,coreSwell:1.1,tint:.90}).rgb;
+ const leftT=E.paint(fStars,{x:0,y:0,w:128,h:200},base).rgb;
+ const rightT=E.paint(fStars,{x:128,y:0,w:352,h:200},base).rgb;
  for(let y=0;y<200;y++){
    assert.deepEqual(leftT.subarray(y*128*3,(y+1)*128*3),fSwell.subarray(y*480*3,(y*480+128)*3));
    assert.deepEqual(rightT.subarray(y*352*3,(y+1)*352*3),fSwell.subarray((y*480+128)*3,(y+1)*480*3));
@@ -133,13 +172,16 @@ async function checkPersistence(){
  assert.equal(parsed.fields.length,1);
  assert.equal(parsed.slots['base:21:0'].stars.length,3);
  const live=E.deserializeStars(parsed.slots['base:21:0'].stars);
- assert.equal(await host.restoreField(src,live),1);
+ const calibration={};
+ assert.equal(await host.restoreField(src,live,null,calibration),1);
+ assert.deepEqual(calibration.filterScale,E.filterScale([100]));
  assert.equal(await host.restoreField({...src,w:w+1},live),0);
  assert.ok(!live.some(s=>s.reference));
  assert.equal(await host.restoreField({...src,starGroup:{...group,id:22}},live),0);
  assert.equal(await host.restoreField({...src,starGroup:{...group,layers:[]}},live),0);
  probes.fill(0);
- assert.equal(await host.restoreField(src,live),0);
+ assert.equal(await host.restoreField(src,live,null,calibration),0);
+ assert.equal(calibration.filterScale,null);
  xmp='unknown xml';
  assert.equal(await host.rememberField(src,group,group.layers[0],[candidate]),false);
  assert.equal(xmp,'unknown xml');

@@ -1,10 +1,10 @@
 # StarSoft
 
-> **0.8.5 Beta 测试版** · [下载 Windows 版](StarSoft-0.8.5-Windows.zip) · [下载 macOS 版](StarSoft-0.8.5-macOS.zip) · [查看验证记录](tests/validation-0.8.5.md) · [返回稳定分支](https://github.com/X2Ming/StarSoft/tree/main)
+> **0.8.6 Beta 测试版** · [下载 Windows 版](StarSoft-0.8.6-Windows.zip) · [下载 macOS 版](StarSoft-0.8.6-macOS.zip) · [查看验证记录](tests/validation-0.8.6.md) · [返回稳定分支](https://github.com/X2Ming/StarSoft/tree/main)
 >
 > 本版「柔焦镜」会合成星核、星肩和外翼，输出一个独立柔焦层。暂不支持将三段分别导出为 PS 图层。
 
-[![Version](https://img.shields.io/badge/version-0.8.5-1473e6.svg)](plugin/manifest.json)
+[![Version](https://img.shields.io/badge/version-0.8.6-1473e6.svg)](plugin/manifest.json)
 [![Photoshop](https://img.shields.io/badge/Photoshop-25.0%2B%20(2024--2026)-31A8FF.svg)](plugin/manifest.json)
 [![UXP](https://img.shields.io/badge/UXP-Manifest%20v5%20%7C%20API%20v2-6E5494.svg)](plugin/manifest.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)](#快速安装)
@@ -97,21 +97,21 @@
 
 | 文件 | 适用平台 / 场景 | 说明 |
 | :--- | :--- | :--- |
-| [`StarSoft-0.8.5-Windows.zip`](StarSoft-0.8.5-Windows.zip) | Windows（推荐） | 含一键自动安装/卸载脚本（UPIA 升级 + 本地 Plug-ins 回退备份）、`.ccx`、`.psjs` 与教程 |
-| [`StarSoft-0.8.5-macOS.zip`](StarSoft-0.8.5-macOS.zip) | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
-| [`StarSoft-0.8.5.ccx`](StarSoft-0.8.5.ccx) | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
+| [`StarSoft-0.8.6-Windows.zip`](StarSoft-0.8.6-Windows.zip) | Windows（推荐） | 含一键自动安装/卸载脚本（UPIA 升级 + 本地 Plug-ins 回退备份）、`.ccx`、`.psjs` 与教程 |
+| [`StarSoft-0.8.6-macOS.zip`](StarSoft-0.8.6-macOS.zip) | macOS（推荐） | 含即拖即用的 `com.xming.starsoft.local` 插件目录、`.ccx`、`.psjs` 与说明 |
+| [`StarSoft-0.8.6.ccx`](StarSoft-0.8.6.ccx) | Win / macOS | Adobe Creative Cloud 官方插件安装包 |
 | [`StarSoft.psjs`](StarSoft.psjs) | Win / macOS（免安装） | 单文件 UXP 脚本，通过 PS **文件 → 脚本 → 浏览** 直接运行 |
 
 ### Windows
-1. 下载并完整解压 `StarSoft-0.8.5-Windows.zip`。
+1. 下载并完整解压 `StarSoft-0.8.6-Windows.zip`。
 2. 双击 **`一键安装到Photoshop.bat`**（自动识别全盘 Photoshop 目录，优先通过 Adobe UPIA 原位升级并安全备份本地旧副本；无 CC 时自动回退复制到 `Plug-ins\com.xming.starsoft.local\`）。
-3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.8.5`。
+3. 保存当前作品并重启 Photoshop，在 **增效工具（插件） → StarSoft 星点柔焦 → 星点塑型 · 三步向导** 打开，确认标题为 `0.8.6`。
 
 > 再次打开时，可用 **增效工具 → StarSoft 星点柔焦 → StarSoft 启动面板 → 打开三步向导**。若菜单暂时变灰，可用 **文件 → 脚本 → 浏览** 运行包内的 `StarSoft.psjs`。选中「星点分层塑型组」或其下方首张可见背景图片即可继续。预览会标出背景名称，跳过隐藏图层和调整层。
 4. 如一键工具被拦截，请参考 [installer/安装教程.md](installer/安装教程.md) 双击 `.ccx` 或手动复制 `plugin/` 内全部文件（含 `icons/` 与 `LICENSE`）到 `Plug-ins\com.xming.starsoft.local\`。
 
 ### macOS
-1. 下载并解压 `StarSoft-0.8.5-macOS.zip`。
+1. 下载并解压 `StarSoft-0.8.6-macOS.zip`。
 2. 将包内的 **`com.xming.starsoft.local`** 文件夹直接复制到：
    ```text
    /Applications/Adobe Photoshop 2026/Plug-ins/
@@ -137,7 +137,11 @@
 
 第 1 步的「细星保留」提供三档。**自适应**沿用原来的疏密平衡。**C 精简**主要保护亮星和中亮星，让更多细星跟随曲线变暗。**D 丰富**额外保护细星。后两档固定保护方式，隐藏疏密滑块。
 
-第 2、3 步会优先复用内存星表，生成时尝试写入文档元数据。修改银河背景亮度可能触发重扫。手刷强化蒙版后，插件会尝试更新改动的图块及其边界。使用选区时跳过持久缓存。跨版本首次打开需重新扫描。
+第 2、3 步会优先复用内存星表，生成时尝试写入文档元数据。启用强化组时，复用前会重新读取相关图块，核对强化像素和蒙版。手刷后优先更新有变化的图块及其边界。大面积修改和跨版本首次打开可能需要重新扫描。
+
+两种模式都按星心判断 PS 选区。羽化部分按星心的选区灰度减弱效果，光晕可自然延伸到选区外。使用选区时跳过扫描缓存。
+
+柔焦镜优先使用缩星前的参考星表确定亮度范围。缺少有效参考时使用固定范围。想替换旧柔焦时选「隐藏并继续」，想叠加时选「暂不隐藏继续」。叠加时，合成预览包含旧柔焦，新层放在旧柔焦及其剪贴调整层上方。
 
 新建星点组时，默认开启 **按星点保护缩星**。插件在拉曲线前测量星点，根据周围星点密度，为银河内、外两条原生剪贴曲线分别写入可编辑的灰度蒙版。深色保护星核，浅色允许曲线生效。银河范围预览仍只显示银河内外分区。
 
@@ -300,9 +304,9 @@ flowchart LR
 │   └── validation-*.md             # 历代 Photoshop 2026 真机验证记录
 ├── docs/                           # 实拍效果对比图与历史工程验证图
 ├── StarSoft.psjs                   # 构建产物：单文件可执行 UXP 脚本
-├── StarSoft-0.8.5.ccx              # 构建产物：Creative Cloud 安装包
-├── StarSoft-0.8.5-Windows.zip      # 构建产物：Windows 完整发行包
-├── StarSoft-0.8.5-macOS.zip        # 构建产物：macOS 完整发行包
+├── StarSoft-0.8.6.ccx              # 构建产物：Creative Cloud 安装包
+├── StarSoft-0.8.6-Windows.zip      # 构建产物：Windows 完整发行包
+├── StarSoft-0.8.6-macOS.zip        # 构建产物：macOS 完整发行包
 └── LICENSE                         # 许可证：MIT + NO CLAUDE License (MITNC-1.0)
 ```
 
@@ -354,6 +358,7 @@ node tests/compare-psf.cjs
 
 ## 更新日志
 
+- **0.8.6** 柔焦镜以缩星前的参考星表确定亮度基准。修复低强度、低星核膨胀时的亮度跳变，统一专业模式选区和多组显隐，保留旧柔焦时将其计入合成预览。复用强化星表前校验对应图块的像素。详见[验证记录](tests/validation-0.8.6.md)。
 - **0.8.5** 修复第 3 步亮底警告被隐藏的问题，优化缩图和全景的星点保护，加入局部缩星前后对比。预览顺序不再改变最终柔焦的背景修复范围。详见[验证记录](tests/validation-0.8.5.md)。
 
 - **0.8.4** 新增自然星野推荐模式，按星野密度写入可编辑曲线，亮星强化改为可选。完整验证见 [测试说明](tests/validation-0.8.4.md)。

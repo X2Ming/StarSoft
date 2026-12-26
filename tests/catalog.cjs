@@ -968,6 +968,41 @@ function makeSyntheticCatalog(count, w, h, seed = 4283) {
     assert.equal(rM2.scanTileCalls, 0, 'S7: cold reopen masked Step 3 hits Binary XMP!');
     assert.ok(rM2.n.includes('文档缓存'));
 
+    // Same layer ids, mask, base and opacity. Only the painted boost RGB changed.
+    assert.ok(catAfterM1.slots['boost:10:30'].boostDigests['0,0']);
+    const afterEdit=async()=>{
+      let flux;
+      const oldChoose=trackedE.choose;
+      trackedE.choose=(all,opt)=>{
+        const star=all.find(s=>Math.abs(s.x-110)<2);
+        if(star)flux=star.flux;
+        return oldChoose(all,opt);
+      };
+      try{
+        const r=await runScenario(async(nodes,wait)=>{
+          for(let k=0;k<20&&nodes.apply.disabled;k++)await wait();
+          const hint=nodes.cacheHintTxt.textContent;
+          nodes.cancel.click();
+          return {hint};
+        });
+        assert.equal(r.scanTileCalls,1,'changed RGB must be scanned, even when boost mask matches');
+        assert.ok(Number.isFinite(flux));
+        return {flux,hint:r.hint};
+      }finally{trackedE.choose=oldChoose;}
+    };
+    boostGainFactor=0;
+    const fromMem=await afterEdit();
+    clearMemCatalog();
+    const fromXmp=await afterEdit();
+    const originalXmp=docXmp;
+    clearMemCatalog();docXmp='';
+    const fresh=await afterEdit();
+    for(const result of [fromMem,fromXmp]){
+      assert.match(result.hint,/强化像素已修改/);
+      assert.equal(result.flux,fresh.flux);
+    }
+    docXmp=originalXmp;boostGainFactor=1;clearMemCatalog();
+
     // Preview a disabled boost, then commit after restorePreviewState restores visibility.
     // Saving the old s3 scope here pollutes the base slot with boosted pixels.
     const prior=docXmp;
@@ -1062,6 +1097,8 @@ function makeSyntheticCatalog(count, w, h, seed = 4283) {
     const r = await runScenario(async (nodes, wait) => {
       nodes.st3.click();
       for (let k = 0; k < 15 && nodes.apply.disabled; k++) await wait();
+      nodes.sel.value=15;nodes.sel.change();await wait();
+      assert.match(nodes.n.textContent,/入选 1 颗/,'professional mode excludes the five outside peaks');
       nodes.cancel.click();
     });
     assert.ok(r.scanTileCalls > 0, 'S19: active selection must bypass cache');
@@ -1309,5 +1346,44 @@ function makeSyntheticCatalog(count, w, h, seed = 4283) {
     assert.ok(keys.includes('base:505:0') && !keys.includes('base:500:0'), 'S21: LRU keeps newest and evicts oldest');
   }
 
-  console.log('PASS catalog v3 · ALL 24+ scenarios (binary codec 45/100/300MP, selection and sampling checks, Tier-1 mem + Tier-2 XMP + Ctrl+Z fallback, background grid invalidation, 4-tile/102MP/300MP single-star 1-tile partial updates + pad-seam neighbor expansion, 300MP XMP overflow protection + orange UI hint, 1px move/flip/rot/crop/resize/depth/curve/clone invalidation, EXIF safety, +1 atomic history & LRU)');
+  // Multiple visible boosts must obey the same switch on preview and apply.
+  rebuildScene();docXmp='';clearMemCatalog();storageMap.set('starsoft.mode','guided');
+  const boosts=[30,33,36].map(id=>makeLayer(id,'星点强化组 · '+id,{
+    kind:'Group',visible:id!==36,blendMode:'PassThrough',layers:[makeLayer(id+1,'星点强化 · 叠层 1')]}));
+  doc.layers=[...boosts,starGroup,bgLayer];doc.activeLayers=[starGroup];
+  for(const apply of [false,true]){
+    const changed=await runScenario(async(nodes,wait)=>{
+      nodes.s3BoostToggle.click();
+      for(let k=0;k<30&&nodes.apply.disabled;k++)await wait();
+      assert.equal(nodes.apply.disabled,false);
+      assert.deepEqual(boosts.map(g=>g.visible),[false,false,false]);
+      (apply?nodes.apply:nodes.cancel).click();
+    });
+    assert.equal(changed.historyDelta,apply?1:0);
+    assert.deepEqual(boosts.map(g=>g.visible),[!apply,!apply,false]);
+  }
+  // Keep includes the old halo and its clipping chain in the composite only.
+  const old=makeLayer(90,'星点柔焦 · #10 · 6 颗');
+  const clip=makeLayer(91,'色相/饱和度',{kind:'HueSaturation',isClippingMask:true});
+  doc.layers=[clip,old,starGroup,bgLayer];doc.activeLayers=[starGroup];
+  const previous=api.withPreviewStack, seen=[];
+  api.withPreviewStack=(src,step,fn)=>previous(src,step,()=>{
+    seen.push([old.visible,clip.visible]);return fn();
+  });
+  try{
+    const kept=await runScenario(async(nodes,wait)=>{
+      nodes.haloKeepContinue.click();
+      for(let k=0;k<30&&nodes.apply.disabled;k++)await wait();
+      assert.equal(nodes.apply.disabled,false);
+      nodes.apply.click();
+    });
+    assert.equal(kept.historyDelta,1);
+    assert.ok(seen.length&&seen.every(([a,b])=>a&&b),'old halo and adjustment present during preview');
+    assert.ok(old.visible&&clip.visible);
+    assert.equal(doc.layers.indexOf(old),doc.layers.indexOf(clip)+1);
+    const newLayer=doc.layers.find(l=>l.id!==old.id&&!l.isClippingMask&&l.name.startsWith('星点柔焦'));
+    assert.ok(newLayer&&doc.layers.indexOf(newLayer)<doc.layers.indexOf(clip));
+  }finally{api.withPreviewStack=previous;}
+
+  console.log('PASS catalog v3 · cache, selection, boost toggle, retained halos, atomic history, LRU and panorama scenarios');
 })().catch(e => { console.error(e); process.exitCode = 1; });
