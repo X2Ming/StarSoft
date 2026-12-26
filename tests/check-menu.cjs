@@ -387,6 +387,8 @@ const ps = { action:{batchPlay:async()=>[{hasUserMask:false}]},
   }
 };
 const api = {
+  // Exercise the original professional workflow explicitly, then test a fresh launch below.
+  localStorage:{getItem:k=>k==='starsoft.mode'?'pro':null,setItem(){}},
   require: id => {
     switch (id) {
       case 'uxp': return { entrypoints: { setup: obj => { hooks = obj; } } };
@@ -1019,12 +1021,77 @@ assert.equal(typeof starSoftCmd, 'function');
           nodes[id]={style:{},checked:tag.includes(' checked'),value:(tag.match(/ value="([^"]+)"/)||[])[1],addEventListener(k,f){this[k]=f}};
         }
       },querySelector:q=>nodes[q.slice(1)],remove(){},close(){},
-      async uxpShowModal(){await wait();step1Default=(nodes.pane1.style.display==='flex');nodes.cancel.click();}
+      async uxpShowModal(){
+        await wait();step1Default=(nodes.pane1.style.display==='flex');
+        assert.equal(nodes.simple1.style.display,'block');
+        assert.ok(nodes.sampleImg.src||nodes.sampleHint.textContent.includes('没有清晰星点'),nodes.sampleHint.textContent);
+        nodes.nextSample.click();await wait();
+        assert.ok(!nodes.apply.disabled,nodes.status.textContent);
+        nodes.easeShrink.value=38;nodes.easeShrink.input();await wait();
+        nodes.pro1.click();await wait();
+        assert.equal(nodes.expert1.style.display,'block');
+        nodes.field_clean.click();await wait();
+        nodes.easy1.click();await wait();
+        assert.equal(nodes.easeShrink.value,38);
+        nodes.pro1.click();await wait();assert.equal(nodes.field_clean.variant,'accent');
+        nodes.easy1.click();await wait();nodes.apply.click();
+      }
     })};
-    return await realDialog(src,data);
+    const choice=await realDialog(src,data);
+    assert.equal(choice.opt.shrink,.38);assert.equal(choice.opt.fieldProfile,'rich');
+    assert.ok(choice.opt.natural&&choice.opt.fieldProtect);return null;
   };
+  const proPrefs=api.localStorage;
+  api.localStorage={getItem:()=>null,setItem(){}};
   vm.runInNewContext('unifiedDialog=rawStepTest;',api);
   await starSoftCmd();assert.equal(step1Default,true,'fresh raw single star layer must default to Step 1');
+  assert.deepEqual(alerts,[]);api.localStorage=proPrefs;
+  doc.layers=[grp1,starlessLayer];doc.activeLayers=[grp1];
+  api.localStorage={getItem:()=>null,setItem(){}};
+  let guidedApplied=false;
+  api.guidedTest=async(src,data)=>{
+    const nodes={},wait=()=>new Promise(r=>setTimeout(r,30));
+    api.document={body:{appendChild(){}},createElement:()=>({
+      set innerHTML(html){
+        for(const tag of html.match(/<[^>]+ id="[^"]+"[^>]*>/g)){
+          const id=tag.match(/ id="([^"]+)"/)[1];
+          assert.ok(!nodes[id],'unique guided id '+id);
+          nodes[id]={style:{},checked:tag.includes(' checked'),value:(tag.match(/ value="([^"]+)"/)||[])[1],addEventListener(k,f){this[k]=f}};
+        }
+      },querySelector:q=>nodes[q.slice(1)],remove(){},close(){},
+      async uxpShowModal(){
+        await wait();
+        assert.equal(nodes.pane3.style.display,'flex');assert.equal(nodes.simple3.style.display,'block');
+        assert.equal(nodes.v3_solo.style.display,'none');assert.equal(nodes.bginfo.style.display,'none');
+        assert.ok(nodes.spot.src,nodes.status.textContent);
+        nodes.st2.click();await wait();
+        assert.equal(nodes.simple2.style.display,'block');
+        assert.equal(nodes.dabGroup.style.display,'none');assert.ok(nodes.bpv.src,nodes.status.textContent);
+        nodes.skipBoost.click();await wait();
+        nodes.easeSoft.value=72;nodes.easeSoft.input();await wait();
+        nodes.pro3.click();await wait();assert.equal(nodes.expert3.style.display,'block');
+        assert.equal(nodes.v3_solo.style.display,'flex');assert.equal(nodes.bginfo.style.display,'block');
+        nodes.easy3.click();await wait();assert.equal(nodes.easeSoft.value,72);
+        nodes.reset.click();await wait();assert.equal(nodes.easeSoft.value,50);
+        nodes.apply.click();
+      }
+    })};
+    const r=await realDialog(src,data);
+    assert.equal(r.opt.model,'filter');assert.equal(r.opt.amount,2.4);assert.ok(r.opt.natural&&!r.opt.followMask);
+    guidedApplied=true;return null;
+  };
+  vm.runInNewContext('unifiedDialog=guidedTest;',api);
+  await starSoftCmd();assert.deepEqual(alerts,[]);assert.ok(guidedApplied);api.localStorage=proPrefs;
+  {
+    const setCurve=vm.runInNewContext('setNaturalCurve',api);
+    const calls=[],curve=E.naturalCurves([{trust:1,x:5,y:12}]).outer;
+    ps.action.batchPlay=async([cmd])=>{calls.push(cmd);return [{}]};
+    await setCurve(doc.activeLayers[0],curve);
+    assert.equal(calls[0]._target[0]._id,doc.activeLayers[0].id);
+    assert.equal(calls[1].to.adjustment[0].curve[3].horizontal,168);
+    await assert.rejects(setCurve({id:-99},curve),/未能选中/);
+    assert.equal(calls.length,3,'wrong selection must never write a curve');
+  }
   // Test followMask enabled for Classic model when boostGroup is visible + selectBrush hardness tolerance
   const selectBrushFn=vm.runInNewContext('selectBrush',api);
   ps.action.batchPlay=async([cmd])=>cmd._obj==='set'&&cmd._target&&cmd._target[0]._ref==='brush'?[{_obj:'error'}]:[{}];
@@ -1052,6 +1119,11 @@ assert.equal(typeof starSoftCmd, 'function');
         assert.equal(nodes.fullScan.checked,false,'fullScan defaults OFF with boostGroup');
         assert.equal(nodes.followMask.checked,true,'followMask defaults ON with boostGroup fast mode');
         assert.equal(nodes.transitionBox.style.display,'block');
+        nodes.easy3.click();await wait();assert.equal(nodes.easyFollow.checked,true);
+        assert.equal(nodes.easyFollowBox.style.display,'block');
+        nodes.easyFollow.checked=false;nodes.easyFollow.change();await wait();
+        assert.equal(data.loaded,true);nodes.pro3.click();await wait();
+        assert.equal(nodes.followMask.checked,true);
         nodes.followMask.checked=false;nodes.followMask.change();await wait();
         assert.equal(nodes.transitionBox.style.display,'none');
         assert.equal(nodes.fullScan.checked,true,'unchecking followMask enables fullScan');
@@ -2298,6 +2370,58 @@ assert.equal(typeof starSoftCmd, 'function');
               }
               assert.equal(cancelTriggered, true, 'mid-Apply cancel must fire while writing halo tiles');
               assert.deepEqual(alerts, [], 'mid-Apply cancel must NOT raise an error alert');
+
+              // Guided-mode Step 3 bright-floor warning (no boostGroup -> excludeBoost=true MUST still tag scope='s3'!)
+              const liftedSt = makeLayer(958, '提亮黑场星层', { visible: true });
+              const liftedBuf = new Uint16Array(sourcePixel.length);
+              for (let k = 0; k < liftedBuf.length; k++) liftedBuf[k] = Math.min(65535, sourcePixel[k] + Math.round(0.18 * 65535));
+              layerBuffers.set(958, liftedBuf);
+              const liftedGrp = makeLayer(959, '星点分层塑型组 · 线性减淡(添加)', { visible: true, kind: 'Group', blendMode: 'LinearDodge', layers: [liftedSt] });
+              doc.layers = [liftedGrp, starlessLayer];
+              doc.activeLayers = [liftedGrp];
+              const prevStorage = api.localStorage;
+              api.localStorage = { getItem: () => null, setItem() {} };
+              const prevGetPixFloor = ps.imaging.getPixels;
+              ps.imaging.getPixels = async (arg) => {
+                if (arg.layerID === undefined && !starlessLayer.visible && liftedGrp.visible) {
+                  const b = arg.sourceBounds || { left: 0, top: 0, width: w, height: h };
+                  const tw = arg.targetSize ? arg.targetSize.width : b.width;
+                  const th = arg.targetSize ? arg.targetSize.height : b.height;
+                  const out = new Uint16Array(tw * th * 3);
+                  for (let yy = 0; yy < th; yy++) for (let xx = 0; xx < tw; xx++) {
+                    const sx = Math.min(w - 1, b.left + Math.floor(xx * b.width / tw));
+                    const sy = Math.min(h - 1, b.top + Math.floor(yy * b.height / th));
+                    const srcI = (sy * w + sx) * 3, dstI = (yy * tw + xx) * 3;
+                    out[dstI] = liftedBuf[srcI]; out[dstI + 1] = liftedBuf[srcI + 1]; out[dstI + 2] = liftedBuf[srcI + 2];
+                  }
+                  return { sourceBounds: b, imageData: { width: tw, height: th, components: 3, componentSize: 16, colorProfile: doc.colorProfileName, getData: async () => out, dispose() {} } };
+                }
+                return await prevGetPixFloor(arg);
+              };
+              try {
+                await runTrackedDialog(async (nodes, wait) => {
+                  assert.equal(nodes.pane3.style.display, 'flex', 'Guided mode on starGroup without boost must open directly on Step 3');
+                  assert.equal(nodes.floorWarn.style.display, 'flex', 'Guided Step 3 without boostGroup MUST display bright-floor warning banner (scope=s3)');
+                  assert.equal(nodes.floorContinue.style.display, 'flex', 'Continue Anyway button MUST be visible on Guided Step 3 bright floor');
+                  assert.equal(nodes.apply.disabled, true, 'Step 3 apply must be blocked while bright-floor warning is unresolved');
+                  // Hiding warning without override must keep apply blocked
+                  nodes.floorHide.click(); await wait();
+                  assert.equal(nodes.floorWarn.style.display, 'none');
+                  assert.equal(nodes.apply.disabled, true, 'Hiding warning must keep apply disabled');
+                  // Check Star Source must re-open warning cleanly on Step 3
+                  nodes.checkStarSrc.click(); await wait(); await wait();
+                  assert.equal(nodes.floorWarn.style.display, 'flex', 'checkStarSrc must re-open Step 3 bright-floor warning');
+                  // Continue Anyway must unlock Step 3 and allow apply
+                  nodes.floorContinue.click();
+                  for (let k = 0; k < 12 && nodes.apply.disabled; k++) await wait();
+                  assert.equal(nodes.floorWarn.style.display, 'none');
+                  assert.equal(nodes.apply.disabled, false, 'Continue Anyway must unlock Guided Step 3 apply');
+                  nodes.cancel.click();
+                });
+              } finally {
+                ps.imaging.getPixels = prevGetPixFloor;
+                api.localStorage = prevStorage;
+              }
             } finally {
               api.unifiedDialog = prevRealDialog;
               vm.runInNewContext('unifiedDialog=fakeClipHueDialog;', api);

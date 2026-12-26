@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Copyright (c) 2026 X2Ming
-// X_ming StarSoft 0.8.1 · deterministic tiled analysis, encoded RGB [0..65535].
+// X_ming StarSoft · deterministic tiled analysis, encoded RGB [0..65535].
 // Pure math engine with zero filesystem or host dependencies.
 const StarSoft = (()=>{
  const clip=x=>Math.max(0,Math.min(1,x));
@@ -77,9 +77,11 @@ const StarSoft = (()=>{
        const pi=y*bw+x,j=pi*3;
        const cr=compRgb[j]/65535,cg=compRgb[j+1]/65535,cb=compRgb[j+2]/65535;
        const cy=.24*cr+.52*cg+.24*cb;
-       const sy=starRgb?(.24*starRgb[j]+.52*starRgb[j+1]+.24*starRgb[j+2])/65535:0;
-       field.allLum[gi]+=cy;
-       field.allR[gi]+=cr;field.allG[gi]+=cg;field.allB[gi]+=cb;
+       const sr=starRgb?starRgb[j]/65535:0,sg=starRgb?starRgb[j+1]/65535:0,sb=starRgb?starRgb[j+2]/65535:0;
+       const sy=starRgb?(.24*sr+.52*sg+.24*sb):0;
+       const br=starRgb?Math.max(0,cr-sr):cr,bg=starRgb?Math.max(0,cg-sg):cg,bb=starRgb?Math.max(0,cb-sb):cb;
+       field.allLum[gi]+=.24*br+.52*bg+.24*bb;
+       field.allR[gi]+=br;field.allG[gi]+=bg;field.allB[gi]+=bb;
        field.allCnt[gi]++;
        if(sy<.05){
          field.lum[gi]+=cy;
@@ -171,10 +173,14 @@ const StarSoft = (()=>{
    const b=grid[y1*gw+x0]*(1-fx)+grid[y1*gw+x1]*fx;
    return a*(1-fy)+b*fy;
  }
- function attachBgField(stars,field){
+ function attachBgField(stars,field,refreshBg=false){
    if(!field||!field.finalized)return stars;
-   const {gw,gh,w,h,grad,sel}=field;
+   const {gw,gh,w,h,lum,ha,grad,sel}=field;
    for(const s of stars){
+     if(refreshBg){
+       if(lum)s.bg=sampleGrid(lum,gw,gh,w,h,s.x,s.y);
+       if(ha)s.ha=sampleGrid(ha,gw,gh,w,h,s.x,s.y);
+     }
      s.bgGrad=sampleGrid(grad,gw,gh,w,h,s.x,s.y);
      if(sel)s.sel=sampleGrid(sel,gw,gh,w,h,s.x,s.y);
    }
@@ -405,8 +411,11 @@ const StarSoft = (()=>{
    }
    return protectRGB(out,keep);
  }
- function scan(rgb,w,h,left,top,box,bgRgb=null,selBuf=null,bgField=null){
+ function scan(rgb,w,h,left,top,box,bgRgb=null,selBuf=null,bgField=null,compact=true){
   if(rgb.length!==w*h*3)throw Error("星层像素长度不符");
+  // Retain compact candidates in the shared scan. Only a matched guided
+  // reference may promote them, never the ordinary score or a painted mask.
+  const minR=compact&&bgField?1.46+.19*smooth(.5,1,fieldScale(bgField.w,bgField.h)):1.65;
   if(bgRgb&&bgRgb.length!==w*h*3)throw Error("背景像素长度不符");
   if(selBuf&&selBuf.length!==w*h)throw Error("选区像素长度不符");
   let Y=new Float32Array(w*h),S=new Float32Array(w*h),V=new Float32Array(w*h);
@@ -556,7 +565,7 @@ const StarSoft = (()=>{
      if(m<=half){r=i-1+clip((last-half)/Math.max(.0001,last-m));break}
      last=m;
     }
-    if(r<1.65||r>36)return;
+    if(r<minR||r>36)return;
     let inner=samples(x,y,.71*r),outer=samples(x,y,1.65*r);
     if(inner.length<17||outer.length<15||inner[Math.floor(inner.length*.2)]<floor+.32*p||outer[Math.floor(.56*outer.length)]>floor+.54*p)return;
     // Reject off-center giant wing/shoulder ghosts (r>=6) whose fitted disk hits a >=45-deg wedge brighter than their core peak.
@@ -599,7 +608,9 @@ const StarSoft = (()=>{
     const wingSamples=[med(x,y,r*1.5,-1,.35),qAt(s1,.35),qAt(s2,.35)].map(v=>clip((v-far)/Math.max(p,.12)));
     const farC=[med(x,y,rFar,0,.18),med(x,y,rFar,1,.18),med(x,y,rFar,2,.18)];
     const repair=measureStarShoulder(rgb,w,h,x,y,r,farC,color);
-    stars.push({x:left+x,y:top+y,r,p,score,flux,ecc,snr,fwhm,floor,ext,wingSamples,color,reliability,bg,ha,bgGrad:0,crowd,sel,repair})
+    // The fitted centroid can cross the boundary of the tile that detected the peak.
+    const owner=left+x<box.x||top+y<box.y||left+x>=box.x+box.w||top+y>=box.y+box.h?box.x+','+box.y:undefined;
+    stars.push({x:left+x,y:top+y,owner,r,p,score,flux,ecc,snr,fwhm,floor,ext,wingSamples,color,reliability,bg,ha,bgGrad:0,crowd,sel,repair})
   }
   const y0=Math.max(5,box.y-top),y1=Math.min(h-5,box.y+box.h-top);
   const x0=Math.max(5,box.x-left),x1=Math.min(w-5,box.x+box.w-left);
@@ -616,6 +627,300 @@ const StarSoft = (()=>{
   }
   return stars;
  }
+ // Reference measurements come exclusively from the uncurved star layer. Keep the
+ // galaxy mask and the two protection masks independent, including at tile edges.
+ // D was tuned at 45 MP. Work in fractions of the whole frame (never of
+ // the current tile). Bound the correction on tiny crops and very large mosaics.
+ function fieldScale(w,h){
+   return w>0&&h>0?Math.max(.35,Math.min(2.8,Math.sqrt(w*h/(8256*5504)))):1;
+ }
+ function measureReferences(rgb,b,box,field,maskGrid,starry=null,starless=null,natural=false){
+   const list=scan(rgb,b.w,b.h,b.x,b.y,box,starry,null,field,natural),out=[];
+   const {gw,gh,w,h}=field;
+   const measureMin=natural?10*Math.max(.20,Math.min(1,fieldScale(w,h)**2)):10;
+   const at=(x,y)=>Math.round(y)*b.w+Math.round(x);
+   const value=(i,c)=>starry&&starless?(starry[3*i+c]-starless[3*i+c])/65535:rgb[3*i+c]/65535;
+   const signal=i=>lumRGB(value(i,0),value(i,1),value(i,2));
+   const inFrame=(x,y)=>x>=0&&y>=0&&x<=b.w-1&&y<=b.h-1;
+   // 5-point cross smoothed luminance resists high-ISO shot noise & SXT speckle along radial rays.
+   const smoothSig=(ux,uy)=>{
+     const ix=Math.round(ux),iy=Math.round(uy);
+     let s=2*signal(iy*b.w+ix),wt=2;
+     if(ix>0){s+=signal(iy*b.w+ix-1);wt++;}
+     if(ix<b.w-1){s+=signal(iy*b.w+ix+1);wt++;}
+     if(iy>0){s+=signal((iy-1)*b.w+ix);wt++;}
+     if(iy<b.h-1){s+=signal((iy+1)*b.w+ix);wt++;}
+     return s/wt;
+   };
+   for(const s of list){
+     if(s.snr<4||s.ecc>.895)continue;
+     const x=s.x-b.x,y=s.y-b.y,r=s.r;
+     let peak=0;
+     for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++)peak=Math.max(peak,signal(at(x+i,y+j)));
+     if(peak<=0)continue;
+     const bg=starless?lumRGB(...[0,1,2].map(c=>starless[3*at(x,y)+c]/65535)):s.bg;
+     const pt=clip(peak/Math.max(.28,1-bg));
+     const power=Math.pow(s.flux/Math.max(.32,1-bg),.82)*Math.pow(3.45*r*r*pt,.18)*
+       (.75+.25*pt)*(1-.30*smooth(.73,.92,s.ecc));
+     if(!(power>1.25))continue;
+     const zone=sampleGrid(maskGrid,gw,gh,w,h,s.x,s.y);
+     const ref={x:s.x,y:s.y,r,score:s.score,pt,power,zone,trust:.62,color:null,quality:0};
+     out.push(ref);
+     if(power<=measureMin)continue;
+     // Estimate a local floor and noise with a ring. A nearby peak only reduces
+     // our confidence if the valley between the two is too shallow.
+     const ring=[[],[],[]],outer=[];
+     for(let k=0;k<32;k++){
+       const a=k*Math.PI/16,u=x+3.1*r*Math.cos(a),v=y+3.1*r*Math.sin(a);
+       if(!inFrame(u,v))continue;
+       const i=at(u,v);outer.push(signal(i));
+       for(let c=0;c<3;c++)ring[c].push(value(i,c));
+     }
+     const floor=medQ(outer),noise=Math.max(.003,1.4826*medQ(outer.map(a=>Math.abs(a-floor))));
+     const base=ring.map(a=>medQ(a)),center=Math.max(.001,smoothSig(x,y)-floor);
+     const sectors=Array.from({length:8},()=>[]),sum=[0,0],mass=[0,0];
+     let fill=0,n=0;
+     for(let j=Math.max(0,Math.ceil(y-2.35*r));j<=Math.min(b.h-1,Math.floor(y+2.35*r));j++){
+       for(let i=Math.max(0,Math.ceil(x-2.35*r));i<=Math.min(b.w-1,Math.floor(x+2.35*r));i++){
+         const t=Math.hypot(i-x,j-y)/r;
+         if(t>2.35)continue;
+         const p=j*b.w+i,v=signal(p)-floor;
+         if(t<.95){n++;if(v>.22*center)fill++}
+         for(let k=0;k<2;k++){
+           const a=Math.exp(-.5*(t/(k?1.35:.57))**2);
+           sum[k]+=a*v;mass[k]+=a;
+         }
+         if(t<.54||v<Math.max(.015,2.5*noise)||v>1.22*center)continue;
+         const raw=starry||rgb;
+         if(Math.max(raw[3*p],raw[3*p+1],raw[3*p+2])>=.975*65535)continue;
+         const col=[0,1,2].map(c=>Math.max(0,value(p,c)-base[c])),mx=Math.max(...col);
+         if(mx<.025)continue;
+         const sector=Math.floor((Math.atan2(j-y,i-x)+Math.PI)*4/Math.PI)%8;
+         sectors[sector].push(col.map(a=>a/mx));
+       }
+     }
+     // Reject genuinely contaminated sectors using 5-point smoothed rays (immune to ISO noise & distant background stars beyond 2.45r).
+     // Keep saddle double-star penalty active out to 3.4r.
+     let saddle=1;
+     const sectorHits=new Uint8Array(8);
+     for(let k=0;k<32;k++){
+       const a=k*Math.PI/16,dx=Math.cos(a),dy=Math.sin(a);
+       let low=center,streak=0;
+       for(let d=1;d<=3.4*r;d++){
+         if(!inFrame(x+dx*d,y+dy*d))break;
+         const v=smoothSig(x+dx*d,y+dy*d)-floor;
+         if(v<low){low=v;streak=0;}
+         else if(d>1.45*r&&v>low+.22*center){
+           streak++;
+           if(streak>=2||v>=center){
+             if(d<=2.45*r)sectorHits[Math.floor((k+16)%32/4)]++;
+             if(v>=center)saddle=Math.min(saddle,1-low/center);
+             break;
+           }
+         }else streak=0;
+       }
+     }
+     for(let sIdx=0;sIdx<8;sIdx++)if(sectorHits[sIdx]>=2)sectors[sIdx].length=0;
+     const snr=(sum[0]/mass[0]-sum[1]/mass[1])/noise;
+     ref.trust=smooth(1.2,4.5,snr)*smooth(.23,.73,fill/Math.max(1,n))*
+       (1-.86*smooth(.76,.92,s.ecc))*smooth(.04,.39,saddle);
+     const medianRGB=rows=>[0,1,2].map(c=>medQ(rows.map(row=>row[c])));
+     const colors=sectors.filter(a=>a.length).map(medianRGB);
+     if(colors.length<4)continue;
+     const col=medianRGB(colors),m=Math.max(...col);
+     if(m<.1)continue;
+     ref.color=col.map(c=>c/m);
+     const scatter=medQ(colors.map(row=>Math.hypot(...row.map((v,k)=>v-ref.color[k]))));
+     ref.quality=ref.trust*smooth(3,7,colors.length)*(1-smooth(.11,.44,scatter));
+   }
+   return out;
+ }
+ // Bilinear splatting + interpolation avoids discontinuous cell boundaries. Compare
+ // stars only to the occupied sky and mix a local baseline into the global one.
+ function prepareField(refs,w,h,balance=.65,profile='auto',natural=false){
+   const sparse=profile==='clean',rich=profile==='rich';
+   const scale=natural?fieldScale(w,h):1,cell=192*scale;
+   const gw=Math.max(1,Math.round(w/cell)),gh=Math.max(1,Math.round(h/cell));
+   // A cropped frame need not have smaller stars. Only compensate lost flux
+   // when the measured bright-star radii also indicate smaller sampling.
+   let fluxScale=1;
+   if(scale<1){
+     const anchors=refs.filter(s=>s.trust>.5).sort((a,b)=>b.power-a.power).slice(0,256);
+     if(anchors.length>=32){
+       // Median radius of the 256 brightest reference stars on the 45 MP D frame.
+       const measured=medQ(anchors.map(s=>s.r))/4.48;
+       fluxScale=Math.max(.20,Math.min(1,Math.max(scale,measured)**2));
+     }
+   }
+   const grid=new Float32Array(gw*gh),seen=new Map(),stars=[];
+   for(const raw of refs.slice().sort((a,b)=>b.score-a.score||a.y-b.y||a.x-b.x)){
+     const s=natural?{...raw,power:raw.power/fluxScale}:raw;
+     const gx=Math.floor(s.x/80),gy=Math.floor(s.y/80);
+     let duplicate=false;
+     for(let j=gy-1;j<=gy+1;j++)for(let i=gx-1;i<=gx+1;i++){
+       for(const t of seen.get(i+','+j)||[]){
+         if(Math.hypot(t.x-s.x,t.y-s.y)<.89*(t.r+s.r))duplicate=true;
+       }
+     }
+     if(duplicate)continue;
+     const key=gx+','+gy;
+     if(!seen.has(key))seen.set(key,[]);
+     seen.get(key).push(s);stars.push(s);
+     const x=(s.x+.5)*gw/w-.5,y=(s.y+.5)*gh/h-.5;
+     const weight=(.5+.5*s.trust)*(1-.8*smooth(30,120,s.power));
+     for(let j=Math.floor(y);j<=Math.floor(y)+1;j++)for(let i=Math.floor(x);i<=Math.floor(x)+1;i++){
+       const p=Math.max(0,Math.min(gh-1,j))*gw+Math.max(0,Math.min(gw-1,i));
+       grid[p]+=weight*(1-Math.abs(i-x))*(1-Math.abs(j-y));
+     }
+   }
+   const typical=medQ(Array.from(grid).filter(a=>a>0)),broad=blurGrid(grid,gw,gh,2);
+   const strength=sparse||rich?0:clip(balance)*smooth(12,60,stars.length);
+   const localD=natural&&rich?.10*smooth(32,160,stars.length):0;
+   for(const s of stars){
+     const density=sampleGrid(grid,gw,gh,w,h,s.x,s.y);
+     const target=.65*typical+.35*sampleGrid(broad,gw,gh,w,h,s.x,s.y);
+     const local=clip(.5+.5*Math.log2((target+4)/(density+4)))*2-1;
+     const hi=smooth(Math.log(27),Math.log(126),Math.log(s.power));
+     const mid=smooth(Math.log(10),Math.log(60),Math.log(s.power));
+     const fine=1-smooth(14,48,s.power);
+     s.balance=local*strength*(1-hi);
+     let keep=.925*hi+(1-hi)*mid*(.63+.12*s.zone);
+     // Dense fields lose some faint-star protection. Sparse fields keep their
+     // genuine small stars. Neither branch fabricates stars or changes positions.
+     // C and D follow the two fixed 4283 proofs. Auto keeps its spatial adjustment.
+     if(!sparse)keep+=(1-keep)*(rich?.70:clip(.62+.38*s.balance))*smooth(.14,.95,s.pt)*fine;
+     keep+=.16*s.balance*mid*(1-hi);
+     // Adjust only the protection mask, not rank or position. Fade to the
+     // original D decision before reaching bright stars.
+     if(localD)keep+=localD*local*fine*smooth(.10,.60,s.pt)*smooth(.25,.7,s.trust);
+     s.keep=clip(keep)*(.52+.48*smooth(.05,.65,s.trust));
+     s.sigma=s.r*(.60+.14*hi+.055*s.zone+(sparse?0:.20*(1-smooth(12,45,s.power))));
+   }
+   return stars;
+ }
+ // Count in occupied sky cells, so empty borders and foreground do not
+ // dilute the estimate. Scale the existing D curves towards identity in
+ // sparse fields. This never allocates a quota or moves a star.
+ function naturalCurves(stars,amount=.75,w=0,h=0,sampleArea=0){
+   const cell=192*fieldScale(w,h);
+   const cells=new Map();
+   for(const s of stars){
+     if(!(s.trust>.25))continue;
+     const key=Math.floor(s.x/cell)+','+Math.floor(s.y/cell);
+     cells.set(key,(cells.get(key)||0)+1);
+   }
+   // The small preview intersects partial cells and cannot stand in for
+   // the entire catalog. Estimate per-cell counts from its measured area.
+   const density=sampleArea>0?stars.filter(s=>s.trust>.25).length*cell*cell/sampleArea:
+     (cells.size?medQ(Array.from(cells.values())):0);
+   const mix=clip(amount)*(.42+.58*smooth(5,48,density))*(sampleArea>0?1:smooth(0,16,stars.length));
+   const curve=points=>points.map(([x,y])=>[x,Math.round(x+(y-x)*mix)]);
+   return {density,mix,
+     inner:curve([[0,0],[24,0],[88,28],[156,88],[216,172],[255,255]]),
+     outer:curve([[0,0],[38,0],[96,10],[168,48],[224,132],[255,255]])};
+ }
+ // Side-by-side guide in the dialog. PS writes native Curves on Apply.
+ // Interpolate the same control points here without touching the document.
+ function shrinkPreview(sample,amount){
+   const {rgb,protection,zone,stars,w,h,width,height}=sample;
+   const plan=naturalCurves(stars,amount,width,height,sample.sampleArea);
+   const lut=points=>{
+     const table=new Float32Array(256);
+     for(let j=1;j<points.length;j++){
+       const [x0,y0]=points[j-1],[x1,y1]=points[j];
+       for(let i=x0;i<=x1;i++)table[i]=y0+(y1-y0)*(i-x0)/(x1-x0);
+     }
+     return table;
+   };
+   const a=lut(plan.inner),b=lut(plan.outer),out=new Uint8Array(6*w*h);
+   for(let p=0;p<w*h;p++){
+     const k=3*(p+Math.floor(p/w)*w),q=protection[p]/65535,t=zone[p]/65535;
+     for(let c=0;c<3;c++){
+       const v=Math.round(rgb[3*p+c]/257);
+       out[k+c]=v;
+       out[k+3*w+c]=Math.round(v+q*(b[v]+t*(a[v]-b[v])-v));
+     }
+   }
+   return out;
+ }
+ function protectionTile(stars,box,depth=16){
+   const {x,y,w,h}=box,max=depth===8?255:65535;
+   const out=depth===8?new Uint8Array(w*h):new Uint16Array(w*h);
+   out.fill(max);
+   for(const s of stars){
+     const rad=2.65*s.sigma,cx=s.x-x,cy=s.y-y;
+     if(!s.keep||cx+rad<0||cy+rad<0||cx-rad>=w||cy-rad>=h)continue;
+     for(let j=Math.max(0,Math.ceil(cy-rad));j<=Math.min(h-1,Math.floor(cy+rad));j++){
+       for(let i=Math.max(0,Math.ceil(cx-rad));i<=Math.min(w-1,Math.floor(cx+rad));i++){
+         const d=((i-cx)**2+(j-cy)**2)/(s.sigma*s.sigma);
+         if(d>=7)continue;
+         const a=s.keep*Math.exp(-.5*d)*(1-smooth(3.8,7,d));
+         out[j*w+i]=Math.min(out[j*w+i],Math.round(max*(1-a)));
+       }
+     }
+   }
+   return out;
+ }
+ // Compact reference rows are distinct from the post-curve scan cache. Only
+ // matched, still-visible peaks may inherit rank and chromaticity.
+ const MAX_REFERENCE_ROWS=12288;
+ function referenceRows(stars){
+   const candidates=stars.filter(s=>s.power>10&&s.trust>.25).sort((a,b)=>b.power-a.power);
+   // Retain the old storage footprint on typical frames. Grow only for
+   // peaks that can enter guided soft focus, ahead of the scan cache.
+   const limit=Math.min(MAX_REFERENCE_ROWS,Math.max(4096,candidates.filter(s=>s.power>28).length));
+   return candidates.slice(0,limit)
+     .map(s=>[rDec(s.x,100),rDec(s.y,100),rDec(s.r,100),rDec(s.power,10),
+       rDec(s.trust,1000),rDec(s.quality,1000),rDec(s.balance,1000),
+       ...(s.color||[1,1,1]).map(c=>rDec(c,1000))]);
+ }
+ function matchReferences(stars,rows){
+   if(!Array.isArray(rows)||!rows.length||rows.length>MAX_REFERENCE_ROWS)return 0;
+   const grid=new Map();
+   for(const a of rows){
+     if(!Array.isArray(a)||a.length!==10||!a.every(Number.isFinite)||a[0]<0||a[1]<0||
+       a[2]<1||a[2]>64||a[3]<=0||Math.abs(a[6])>1||[4,5,7,8,9].some(k=>a[k]<0||a[k]>1))return 0;
+     const key=Math.floor(a[0]/32)+','+Math.floor(a[1]/32);
+     if(!grid.has(key))grid.set(key,[]);
+     grid.get(key).push(a);
+   }
+   const pairs=new Map();
+   for(const s of stars){
+     const ix=Math.floor(s.x/32),iy=Math.floor(s.y/32);
+     let best=null,min=Infinity;
+     for(let j=iy-1;j<=iy+1;j++)for(let i=ix-1;i<=ix+1;i++){
+       for(const a of grid.get(i+','+j)||[]){
+         const d=Math.hypot(s.x-a[0],s.y-a[1]);
+         if(d>Math.max(1.6,Math.min(7,.55*a[2]))||s.r<a[2]*.3||s.r>2.4*a[2]||d>=min)continue;
+         best=a;min=d;
+       }
+     }
+     if(best&&(!pairs.has(best)||pairs.get(best).d>min))pairs.set(best,{s,d:min});
+   }
+   for(const [a,{s}] of pairs){
+     s.reference={power:a[3],trust:a[4],quality:a[5],balance:a[6],color:a.slice(7)};
+   }
+   return pairs.size;
+ }
+ function haloStar(s,opt){
+   const amount=clip((opt.starSat||0)/2)*2;
+   if(!amount)return s;
+   const ref=s.reference,col=ref?ref.color:s.color;
+   const quality=ref?ref.quality:(s.reliability||0)*.84;
+   const mix=smooth(.50,.87,quality)*smooth(.075,.205,1-Math.min(...col))*Math.min(1,amount);
+   if(!mix)return s;
+   // Retain luminance as far as the RGB gamut allows. Tint and repair stay live.
+   const Y=lumRGB(...col),gain=Math.max(1,amount);
+   const adjust=orig=>{
+     const l=lumRGB(...orig);
+     const target=col.map(c=>Math.max(0,l*(1+gain*(c/Math.max(.01,Y)-1))));
+     const scale=1/Math.max(1,...target);
+     return orig.map((c,i)=>clip(c+mix*(target[i]*scale-c)));
+   };
+   const out={...s,color:adjust(s.color)};
+   if(s.repair&&s.repair.rimColor)out.repair={...s.repair,rimColor:adjust(s.repair.rimColor)};
+   return out;
+ }
  // Follow mode already has a spatial selection. Ease the second score gate
  // towards the boost detection floor; never replace the user's mask opacity.
  function followThreshold(opt){
@@ -631,15 +936,29 @@ const StarSoft = (()=>{
    for(const s of stars){
      const c=starComp(s,opt);
      if(c.haKeep<.15)continue;
-     if(c.scoreEff>threshold){
+     // In guided mode use the pre-curve signal to admit softer shoulders
+     // even when their post-curve score is low. Keep the existing rejection
+     // of nebulosity, the current detection and any painted mask authoritative.
+     const refPower=opt.natural&&s.reference&&s.reference.trust>.25?s.reference.power:0;
+     const byPower=refPower>0&&!opt.followMask;
+     if(s.r<1.65&&!byPower)continue;
+     if(opt.natural&&s.sel===0)continue;
+     if(byPower?refPower>28:c.scoreEff>threshold){
+       // Do not change eligibility or the user's painted mask. Re-rank competing
+       // automatic dabs gently and preserve contrast among clipped bright peaks.
+       const ref=s.reference;
+       const level=ref?smooth(Math.log(24),Math.log(520),Math.log(ref.power)):1;
+       const rank=ref?1+ref.trust*(.13*ref.balance+.13*(level-.5)):1;
+       const contrast=ref?1-.32*ref.trust*(1-level)*smooth(.55,.93,s.p):1;
        // Smooth shoulder for middle scores. Do not drive saturated primaries
        // harder or spread close faint neighbors into the background.
        const middle=transition*smooth(1.5,3.3,c.scoreEff)*(1-smooth(4.2,8.5,c.scoreEff));
        scored.push(Object.assign({},s,{
-         pEff:c.pEff,scoreEff:c.scoreEff,bgEff:c.bg,bgWeight:c.eff,bgLvl:c.lvl,
+         pEff:c.pEff,scoreEff:c.scoreEff*rank,contrast,bgEff:c.bg,bgWeight:c.eff,bgLvl:c.lvl,
          screenGain:c.screenGain,rangeScale:c.rangeScale*(1+.32*middle),haKeep:c.haKeep,
          haloGain:1+1.15*middle,
-         select:smooth(threshold,threshold*1.8,c.scoreEff)
+         select:byPower?smooth(0,.39,Math.log(refPower/28)/Math.log(645/28))*
+           (.38+.62*smooth(.05,.65,ref.trust)):smooth(threshold,threshold*1.8,c.scoreEff)
        }));
      }
    }
@@ -1011,9 +1330,9 @@ const StarSoft = (()=>{
      if(!(drive>0)||!(peak>0))continue;
      const hiAmt=smooth(.28,1.15,drive);
      const knee=lock?.25:.31,span=lock?.33:.40;
-     const effAmp=(drive<=knee?drive:knee+span*(1-Math.exp(-(drive-knee)/span)))*peak;
+     const effAmp=(s.contrast||1)*(drive<=knee?drive:knee+span*(1-Math.exp(-(drive-knee)/span)))*peak;
      const hiOver=Math.max(0,amount-2.6)*.20*factor;
-     const wideAmp=(lock?.22:.26)*(1-Math.exp(-hiOver/1.05))*peak;
+     const wideAmp=(s.contrast||1)*(lock?.22:.26)*(1-Math.exp(-hiOver/1.05))*peak;
      // Steep cliff stars complete halo ramp inside the bright core so Screen(S,H) & 4x stacking have 0.0000 crack while preserving PSF core crispness.
      const coreIn=lock?(.52-.16*cliffW):.40;
      const coreOutBase=lock?(1.24+.34*hiAmt):(.90+.28*hiAmt);
@@ -1133,10 +1452,165 @@ const StarSoft = (()=>{
    }
    return {rgb,touched}
  }
+ // Calibrated LEE-style Optical Diffusion Filter grade presets (#1..#4 -> amount%, range%, coreSwell%)
+ const FILTER_GRADES={
+   1:{amt:140,size:100,swell:80},
+   2:{amt:240,size:105,swell:100},
+   3:{amt:340,size:115,swell:110},
+   4:{amt:480,size:125,swell:120}
+ };
+ // Optical Diffusion Filter ("柔焦镜" / LEE Soft #1-#4 physics):
+ // Deliberately allows magnitude-graded pearly core swelling (controllable via coreSwell 0..200%),
+ // paired with resolution-invariant log-energy hierarchy, vivid zero-white-wash jewel star shoulders,
+ // and seamless repair/starSat/bgBoost/blend integration.
+ function paintFilter(stars,{x,y,w,h},opt={}){
+   const acc=new Float32Array(3*w*h),rgb=new Uint16Array(acc.length);
+   const amount=opt.amount===undefined?2.4:opt.amount;
+   if(amount<=0||!stars.length)return {rgb,touched:false};
+   const tint=opt.tint===undefined?.90:clip(opt.tint);
+   const baseRange=opt.range||1;
+   const swellCtrl=opt.coreSwell===undefined?1:Math.max(0,Math.min(2,opt.coreSwell));
+   const bm=opt.blendMode||'screen';
+
+   const energyOf=s=>s.reference&&s.reference.power>0
+     ?s.reference.power
+     :Math.max(1,(s.flux||(s.r*s.r*Math.max(.1,s.p)*3.4))/Math.max(.32,1-clip(s.bg||0)));
+   const logs=stars.map(s=>Math.log(Math.max(1,energyOf(s)))).sort((a,b)=>a-b);
+   const nL=logs.length;
+   const hiLog=nL>=4?logs[Math.min(nL-1,Math.floor((nL-1)*.96))]:Math.log(580);
+   const loLog=nL>=4?Math.min(logs[Math.floor((nL-1)*.08)],hiLog-1.8):Math.log(20);
+   const logSpan=Math.max(1.8,hiLog-loLog);
+
+   const f=clip(amount/4.8);
+   const over=Math.max(0,amount-4.8);
+   const hiBoost=1+.35*(1-Math.exp(-over/3.5));
+   const swellF=clip(f*Math.pow(swellCtrl,.85));
+   const swellAmp=clip((.28+.72*Math.pow(f,.85))*swellCtrl)*hiBoost;
+   const kShoulder=(.16+.44*Math.pow(f,1.05))*hiBoost;
+   const kOuter=(.03+.17*Math.pow(f,1.28))*hiBoost;
+   const wScale=(.74+.50*Math.pow(f,.90))*baseRange;
+   const cutMult=Math.max(7.5,Math.min(10.5,6.8+2.6*f));
+
+   for(const s of stars){
+     const range=wScale*(s.rangeScale||1);
+     const R=cutMult*range*s.r;
+     const u=s.x-x,v=s.y-y;
+     if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
+
+     const ev=opt.repairHalo?evaluateStarRepair(s,opt):null;
+     const useRep=Boolean(ev&&ev.active);
+     const cliffW=useRep?ev.cliffW:0;
+
+     const uMag=clip((Math.log(Math.max(1,energyOf(s)))-loLog)/logSpan);
+     const selW=clip(s.select===undefined?1:s.select);
+     const keep=s.haKeep===undefined?1-clip(s.ha||0):s.haKeep;
+     const sg=Math.min(1.85,s.screenGain||1);
+     const coreWeight=(.08+.92*Math.pow(uMag,1.10))*Math.sqrt(selW);
+     const haloPower=(.16+.84*Math.pow(uMag,.88))*Math.sqrt(selW);
+     const relKeep=(s.reliability||.85)*keep*(s.contrast||1);
+     const envBody=coreWeight*relKeep*Math.pow(sg,.40);
+     const envHalo=haloPower*relKeep*Math.pow(sg,.65);
+     if(!(envHalo>1e-4))continue;
+
+     const rBody=(.72+swellF*(.34+.80*coreWeight))*Math.pow(baseRange,.65);
+     const sigSh=(1.15+.68*haloPower+.30*rBody)*range;
+     const sigOut=(2.15+.55*haloPower)*range;
+
+     const {cNear,cFar}=useRep?repairColorPair(s,tint,ev):{cNear:s.color.map(c=>1-tint*(1-c)),cFar:s.color.map(c=>1-tint*(1-c))};
+     const bgEv=useRep?(s.bgEval||null):null;
+     const bgRef=bgEv&&bgEv.bgRef?bgEv.bgRef:[.3,.3,.3];
+     const moatW=useRep?ev.moatW*smooth(.15,.90,amount):0;
+     const posW=useRep?ev.posW:0;
+     const moatCap=bm==='dodge'?.04:.065;
+     const gateIn=swellCtrl>.05?0:(.48-.12*cliffW);
+     const gateOut=swellCtrl>.05?.01:(.96+cliffW*(.70-.96));
+     const lutLen=Math.ceil(cutMult*range*64)+2;
+     const lutR=new Float32Array(lutLen),lutG=new Float32Array(lutLen),lutB=new Float32Array(lutLen);
+     for(let k=0;k<lutLen;k++){
+       const t=k/64;
+       if(swellCtrl<=.05&&t<=gateIn)continue;
+       const taper=haloTaper(t/(cutMult*range));
+       let gBody=0;
+       if(swellCtrl>.02){
+         const uB=t/Math.max(.35,rBody);
+         gBody=clip(swellAmp*envBody*.96*Math.exp(-.693*Math.pow(uB,2.25))*taper);
+       }
+       const hGate=swellCtrl>.05?1:smooth(gateIn,gateOut,t);
+       const gSh=clip(kShoulder*envHalo*Math.exp(-.5*(t/sigSh)**2)*hGate*taper);
+       const gOut=clip(kOuter*Math.pow(haloPower,.22)*envHalo*Math.pow(1+(t/sigOut)**2,-2.15)*hGate*taper);
+       // Natural pearly-white hot center inside swollen core, transitioning promptly to 100% pure vivid star color on the shoulder!
+       const pearlWhite=(1-smooth(.32*rBody,.90*rBody,t))*(1-.26*tint);
+       const colMix=smooth(1.25,2.80,t);
+       const c0=cNear[0]+colMix*(cFar[0]-cNear[0]);
+       const c1=cNear[1]+colMix*(cFar[1]-cNear[1]);
+       const c2=cNear[2]+colMix*(cFar[2]-cNear[2]);
+       let hr=1-(1-gBody*(c0+pearlWhite*(1-c0)))*(1-gSh*c0)*(1-gOut*c0);
+       let hg=1-(1-gBody*(c1+pearlWhite*(1-c1)))*(1-gSh*c1)*(1-gOut*c1);
+       let hb=1-(1-gBody*(c2+pearlWhite*(1-c2)))*(1-gSh*c2)*(1-gOut*c2);
+       if(bgEv&&(moatW>.05||posW>.05)&&t>=.75){
+         const mGate=smooth(.75,1.25,t)*(1-smooth(3.6,4.8,t));
+         const d0=repairBlendDenom(bm,bgRef[0]),d1=repairBlendDenom(bm,bgRef[1]),d2=repairBlendDenom(bm,bgRef[2]);
+         if(d0>0){
+           if(moatW>.05){
+             const neg=sampleRadial3(bgEv.prof,t,'negRGB');
+             hr+=Math.min(moatCap,(neg[0]/d0)*moatW*mGate);
+             hg+=Math.min(moatCap,(neg[1]/d1)*moatW*mGate);
+             hb+=Math.min(moatCap,(neg[2]/d2)*moatW*mGate);
+           }
+           if(posW>.05){
+             const pos=sampleRadial3(bgEv.prof,t,'posRGB');
+             hr=Math.max(0,hr-(pos[0]/d0)*posW*mGate*.85);
+             hg=Math.max(0,hg-(pos[1]/d1)*posW*mGate*.85);
+             hb=Math.max(0,hb-(pos[2]/d2)*posW*mGate*.85);
+           }
+         }
+       }
+       lutR[k]=clip(hr);lutG[k]=clip(hg);lutB[k]=clip(hb);
+     }
+     for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+       const dy2=(j-v)*(j-v);
+       for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+         const d2=(i-u)*(i-u)+dy2;if(d2>=R*R)continue;
+         const tf=Math.sqrt(d2)/s.r*64,k=Math.floor(tf),fr=tf-k;
+         const vr=lutR[k]+fr*(lutR[k+1]-lutR[k]);
+         const vg=lutG[k]+fr*(lutG[k+1]-lutG[k]);
+         const vb=lutB[k]+fr*(lutB[k+1]-lutB[k]);
+         if(vr<=0&&vg<=0&&vb<=0)continue;
+         const b=3*(j*w+i);
+         acc[b]+=(1-acc[b])*vr;acc[b+1]+=(1-acc[b+1])*vg;acc[b+2]+=(1-acc[b+2])*vb;
+       }
+     }
+   }
+   if(swellCtrl<=.05){
+     for(const s of stars){
+       const selW=clip(s.select===undefined?1:s.select);
+       if(selW<=0)continue;
+       const sEv=opt.repairHalo?evaluateStarRepair(s,opt):null;
+       const sCliff=sEv&&sEv.active?sEv.cliffW:0;
+       const u=s.x-x,v=s.y-y,r=s.r,inner=.48-.12*sCliff,outer=.72-.18*sCliff,R=r*outer;
+       if(u+R<0||v+R<0||u-R>=w||v-R>=h)continue;
+       for(let j=Math.max(0,Math.ceil(v-R));j<=Math.min(h-1,v+R);j++){
+         for(let i=Math.max(0,Math.ceil(u-R));i<=Math.min(w-1,u+R);i++){
+           const z=smooth(inner,outer,Math.hypot(i-u,j-v)/r);
+           const keepHalo=1-selW*(1-z);
+           if(keepHalo<1)for(let c=0,b=3*(j*w+i);c<3;c++)acc[b+c]*=keepHalo;
+         }
+       }
+     }
+   }
+   let touched=false;
+   for(let i=0;i<rgb.length;i++){
+     rgb[i]=Math.round(clip(acc[i])*65535);
+     if(rgb[i])touched=true;
+   }
+   return {rgb,touched};
+ }
  function paint(stars,box,options={}){
    // Stable accumulation for overlapping Float32 halos, independent of selection order.
    if(stars.length>1)stars=stars.slice().sort((a,b)=>a.y-b.y||a.x-b.x);
+   if(options.starSat>0)stars=stars.map(s=>haloStar(s,options));
    if(options.model==='psf')return paintPSF(stars,box,options);
+   if(options.model==='filter')return paintFilter(stars,box,options);
    const {x,y,w,h}=box;
    const amount=options.amount===undefined?1:options.amount,baseRange=options.range||1,model=options.model||'moffat';
    const tint=options.tint===undefined?1:clip(options.tint);
@@ -1162,7 +1636,7 @@ const StarSoft = (()=>{
      if(a<=0)continue;
      // Wide-headroom optical compression (0..1000%) with crack-free inner shoulder for steep shrunk/boosted stars.
      const knee=add?.18:.38,span=add?.36:.58;
-     const amplitude=a<=knee?a:knee+span*(1-Math.exp(-(a-knee)/span));
+     const amplitude=(s.contrast||1)*(a<=knee?a:knee+span*(1-Math.exp(-(a-knee)/span)));
      const innerBase=add?(1.02+.22*smooth(.20,.75,amplitude)):(.98+.72*smooth(.38,1.45,a));
      const coreIn=.45-.10*cliffW;
      const innerHi=innerBase+cliffW*(.62-innerBase);
@@ -1408,6 +1882,480 @@ const StarSoft = (()=>{
    return {rawFrac,bgFrac,p20,p50,spread,medContrast,suspect,reason};
  }
 
+ // ---------- Document-Persistent Star Catalog Cache (Schema v3) ----------
+ // Zero-dependency 52-byte planar binary + pure-JS LZSS/RLE codec (~38 B/star, PS 25.0+ UXP safe),
+ // FNV-1a fingerprinting, position-sensitive spatial probes, exact per-tile boost-mask hashing,
+ // background-drift threshold guard, and Photoshop-merged-RDF safe XMP helpers.
+ const CATALOG_VERSION=3;
+ const CATALOG_MAX_STARS=65000;
+ const CATALOG_MAX_SLOTS=4;
+ const CATALOG_MAX_BYTES=2400000;
+ const CATALOG_NS='https://github.com/X2Ming/StarSoft/ns/catalog/1.0/';
+ const B64_ALPHA='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+ const B64_INV=new Int16Array(128).fill(-1);
+ for(let i=0;i<64;i++)B64_INV[B64_ALPHA.charCodeAt(i)]=i;
+ function bytesToB64(u8){
+   const n=u8.length,parts=[];
+   for(let i=0;i<n;i+=3){
+     const a=u8[i],b=i+1<n?u8[i+1]:0,c=i+2<n?u8[i+2]:0;
+     const v=(a<<16)|(b<<8)|c;
+     parts.push(B64_ALPHA[(v>>>18)&63],B64_ALPHA[(v>>>12)&63],i+1<n?B64_ALPHA[(v>>>6)&63]:'=',i+2<n?B64_ALPHA[v&63]:'=');
+   }
+   return parts.join('');
+ }
+ function b64ToBytes(s){
+   if(typeof s!=='string'||!s.length||(s.length&3))return null;
+   const len=s.length,padC=(s[len-1]==='='?1:0)+(s[len-2]==='='?1:0);
+   const out=new Uint8Array((len>>>2)*3-padC);
+   let o=0;
+   for(let i=0;i<len;i+=4){
+     const c0=s.charCodeAt(i),c1=s.charCodeAt(i+1),c2=s.charCodeAt(i+2),c3=s.charCodeAt(i+3);
+     if(c0>127||c1>127||c2>127||c3>127)return null;
+     const a=B64_INV[c0],b=B64_INV[c1],c=c2===61?0:B64_INV[c2],d=c3===61?0:B64_INV[c3];
+     if(a<0||b<0||c<0||d<0)return null;
+     const v=(a<<18)|(b<<12)|(c<<6)|d;
+     out[o++]=(v>>>16)&255;
+     if(o<out.length)out[o++]=(v>>>8)&255;
+     if(o<out.length)out[o++]=v&255;
+   }
+   return out;
+ }
+ function lzPackBytes(src){
+   const n=src.length,out=[],head=new Int32Array(4096).fill(-1);
+   let i=0,lit=0;
+   const flush=end=>{
+     let p=lit;
+     while(p<end){
+       const k=Math.min(127,end-p);
+       out.push(k);
+       for(let j=0;j<k;j++)out.push(src[p++]);
+     }
+   };
+   while(i<n){
+     let rl=1;const b0=src[i];
+     while(i+rl<n&&rl<67&&src[i+rl]===b0)rl++;
+     if(rl>=4){flush(i);out.push(0x80|(rl-4),b0);i+=rl;lit=i;continue;}
+     let bl=0,bo=0;
+     if(i+4<=n){
+       const h=((b0<<4)^(src[i+1]<<2)^src[i+2])&0xfff;
+       const prev=head[h];head[h]=i;
+       if(prev>=0&&i-prev<=4095){
+         let m=0,mm=Math.min(67,n-i);
+         while(m<mm&&src[prev+m]===src[i+m])m++;
+         if(m>=4){bl=m;bo=i-prev;}
+       }
+     }
+     if(bl>=4){flush(i);out.push(0xC0|(bl-4),bo&255,(bo>>8)&15);i+=bl;lit=i;}
+     else i++;
+   }
+   flush(n);
+   return new Uint8Array(out);
+ }
+ function lzUnpackBytes(src,expectedLen){
+   if(!src||!(expectedLen>=0))return null;
+   const out=new Uint8Array(expectedLen);
+   let i=0,o=0;
+   while(i<src.length){
+     const tag=src[i++];
+     if((tag&0x80)===0){
+       if(tag===0||o+tag>expectedLen||i+tag>src.length)return null;
+       for(let k=0;k<tag;k++)out[o++]=src[i++];
+     }else if((tag&0xC0)===0x80){
+       const len=(tag&63)+4,val=src[i++];
+       if(o+len>expectedLen||val===undefined)return null;
+       for(let k=0;k<len;k++)out[o++]=val;
+     }else{
+       const len=(tag&63)+4;
+       if(i+1>=src.length)return null;
+       const off=src[i++]|(src[i++]<<8);
+       if(off<=0||off>o||o+len>expectedLen)return null;
+       for(let k=0;k<len;k++)out[o]=out[o-off],o++;
+     }
+   }
+   return o===expectedLen?out:null;
+ }
+ function catalogHash(str){
+   const s=String(str||'');
+   let h=0x811c9dc5;
+   for(let i=0;i<s.length;i++){
+     h^=s.charCodeAt(i);
+     h=Math.imul(h,0x01000193)>>>0;
+   }
+   return h.toString(16).padStart(8,'0');
+ }
+ const rDec=(v,m)=>{const n=Number(v);return Number.isFinite(n)?Math.round(n*m)/m:0;};
+ const STAR_BIN_STRIDE=52;
+ // Compact quantized records. Preserve both tile membership and the pixel sampled
+ // by Math.round() for follow-mask, including values just below a half pixel.
+ function catalogCoord(v){
+   const x=Math.max(0,Number(v)||0);
+   return Math.min(Math.round(x*1000),Math.floor(x)*1000+999,Math.round(x)*1000+499);
+ }
+ function packStarsBinary(stars){
+   if(!Array.isArray(stars)||!stars.length)return null;
+   const n=stars.length,raw=new Uint8Array(n*STAR_BIN_STRIDE);
+   const f32=new Float32Array(1),u32=new Uint32Array(f32.buffer);
+   const u16=v=>Math.max(0,Math.min(65535,Math.round(Number.isFinite(v)?v:0)));
+   const u8=v=>Math.max(0,Math.min(255,Math.round(Number.isFinite(v)?v:0)));
+   const p16=(c,i,v)=>{raw[c*n+i]=v&255;raw[(c+1)*n+i]=(v>>>8)&255;};
+   const p32=(c,i,v)=>{raw[c*n+i]=v&255;raw[(c+1)*n+i]=(v>>>8)&255;raw[(c+2)*n+i]=(v>>>16)&255;raw[(c+3)*n+i]=(v>>>24)&255;};
+   let px=0,py=0;
+   const owners=[];
+   for(let i=0;i<n;i++){
+     const s=stars[i];
+     if(s.owner)owners.push([i,s.owner]);
+     const xi=catalogCoord(s.x),yi=catalogCoord(s.y);
+     const dx=xi-px,dy=yi-py;px=xi;py=yi;
+     p32(0,i,((dx<<1)^(dx>>31))>>>0);
+     p32(4,i,((dy<<1)^(dy>>31))>>>0);
+     f32[0]=Number(s.score)||0;p32(8,i,u32[0]);
+     p16(12,i,u16((Number(s.r)||0)*1000));
+     p16(14,i,u16(clip(s.p)*65535));
+     p16(16,i,u16(2500*Math.log(1+Math.max(0,Number(s.flux)||0))));
+     p16(18,i,u16(clip(s.ext)*10000));
+     const ws=Array.isArray(s.wingSamples)?s.wingSamples:[0,0,0];
+     const col=Array.isArray(s.color)?s.color:[1,1,1];
+     const rep=s.repair,rc=rep&&Array.isArray(rep.rimColor)?rep.rimColor:col;
+     p16(20,i,u16(clip(ws[0])*10000));p16(22,i,u16(clip(ws[1])*10000));p16(24,i,u16(clip(ws[2])*10000));
+     p16(26,i,u16(clip(col[0])*1000));p16(28,i,u16(clip(col[1])*1000));p16(30,i,u16(clip(col[2])*1000));
+     p16(32,i,u16(clip(s.reliability)*1000));
+     p16(34,i,u16(clip(s.bg)*65535));
+     p16(36,i,u16(clip(s.ha)*65535));
+     p16(38,i,u16(clip(s.crowd)*65535));
+     p16(40,i,u16(clip(s.sel===undefined?1:s.sel)*1000));
+     raw[42*n+i]=u8(128+Math.max(-127,Math.min(127,Math.round((clip(rc[0])-clip(col[0]))*127))));
+     raw[43*n+i]=u8(128+Math.max(-127,Math.min(127,Math.round((clip(rc[1])-clip(col[1]))*127))));
+     raw[44*n+i]=u8(128+Math.max(-127,Math.min(127,Math.round((clip(rc[2])-clip(col[2]))*127))));
+     p16(45,i,u16(clip(rep?rep.cliffRaw:0)*1000));
+     p16(47,i,u16(clip(rep?rep.colorRiskRaw:0)*1000));
+     raw[49*n+i]=u8(clip(s.ecc)*250);
+     raw[50*n+i]=u8(clip(s.floor)*250);
+     raw[51*n+i]=u8((Number(s.snr)||0)*2);
+   }
+   const b64=bytesToB64(lzPackBytes(raw));
+   return {fmt:'b3',scale:1000,length:n,b64,owners,check:catalogHash(b64+JSON.stringify(owners))};
+ }
+ function unpackStarsBinary(packed){
+   const n=packed&&(Number.isInteger(packed.length)?packed.length:packed.n);
+   if(!packed||packed.fmt!=='b3'||!Number.isInteger(n)||n<=0||n>CATALOG_MAX_STARS||typeof packed.b64!=='string')return null;
+   if(packed.check!==undefined&&(!Array.isArray(packed.owners)||catalogHash(packed.b64+JSON.stringify(packed.owners))!==packed.check))return null;
+   const scale=packed.scale===undefined?100:packed.scale;
+   if(scale!==100&&scale!==1000)return null;
+   const comp=b64ToBytes(packed.b64);
+   if(!comp)return null;
+   const raw=lzUnpackBytes(comp,n*STAR_BIN_STRIDE);
+   if(!raw)return null;
+   const f32=new Float32Array(1),u32=new Uint32Array(f32.buffer);
+   const g16=(c,i)=>raw[c*n+i]|(raw[(c+1)*n+i]<<8);
+   const g32=(c,i)=>(raw[c*n+i]|(raw[(c+1)*n+i]<<8)|(raw[(c+2)*n+i]<<16)|(raw[(c+3)*n+i]<<24))>>>0;
+   const out=new Array(n);
+   let px=0,py=0;
+   for(let i=0;i<n;i++){
+     const zdx=g32(0,i),zdy=g32(4,i);
+     const dx=(zdx>>>1)^-(zdx&1),dy=(zdy>>>1)^-(zdy&1);
+     px+=dx;py+=dy;
+     if(px<0||py<0)return null;
+     u32[0]=g32(8,i);const score=f32[0];
+     if(!Number.isFinite(score))return null;
+     const r=g16(12,i)/1000,p=g16(14,i)/65535;
+     const flux=Math.expm1(g16(16,i)/2500);
+     const ext=g16(18,i)/10000;
+     const wingSamples=[g16(20,i)/10000,g16(22,i)/10000,g16(24,i)/10000];
+     const color=[g16(26,i)/1000,g16(28,i)/1000,g16(30,i)/1000];
+     const reliability=g16(32,i)/1000,bg=g16(34,i)/65535,ha=g16(36,i)/65535;
+     const crowd=g16(38,i)/65535,sel=g16(40,i)/1000;
+     const rimColor=[
+       clip(color[0]+(raw[42*n+i]-128)/127),
+       clip(color[1]+(raw[43*n+i]-128)/127),
+       clip(color[2]+(raw[44*n+i]-128)/127)
+     ];
+     const cliffRaw=g16(45,i)/1000,colorRiskRaw=g16(47,i)/1000;
+     const ecc=raw[49*n+i]/250,floor=raw[50*n+i]/250,snr=raw[51*n+i]/2;
+     out[i]={
+       x:px/scale,y:py/scale,r,p,score,flux,ecc,snr,fwhm:2*r,floor,ext,wingSamples,color,
+       reliability,bg,ha,bgGrad:0,crowd,sel,
+       repair:{rimColor,cliffRaw,colorRiskRaw,dHueRimEng:0,dLumColor:0,satRunaway:0}
+     };
+   }
+   if(packed.owners){
+     if(!Array.isArray(packed.owners))return null;
+     for(const pair of packed.owners){
+       if(!Array.isArray(pair)||!Number.isInteger(pair[0])||!out[pair[0]]||typeof pair[1]!=='string'||!/^\d+,\d+$/.test(pair[1]))return null;
+       out[pair[0]].owner=pair[1];
+     }
+   }
+   return out;
+ }
+ function serializeStars(stars,maxCount=CATALOG_MAX_STARS){
+   if(!Array.isArray(stars)||!stars.length)return [];
+   const list=stars.length>maxCount
+     ?stars.slice().sort((a,b)=>(b.score||0)-(a.score||0)||(b.p||0)-(a.p||0)||a.y-b.y||a.x-b.x).slice(0,maxCount)
+     :stars;
+   const out=new Array(list.length);
+   for(let i=0;i<list.length;i++){
+     const s=list[i];
+     const ws=Array.isArray(s.wingSamples)?s.wingSamples:[0,0,0];
+     const col=Array.isArray(s.color)?s.color:[1,1,1];
+     const rep=s.repair;
+     const rc=rep&&Array.isArray(rep.rimColor)?rep.rimColor:col;
+     out[i]=[
+       rDec(s.x,100),rDec(s.y,100),rDec(s.r,1000),rDec(s.p,10000),rDec(s.score,1000),
+       rDec(s.flux,100),rDec(s.ecc,1000),rDec(s.snr,100),rDec(s.fwhm,1000),rDec(s.floor,10000),
+       rDec(s.ext,10000),rDec(ws[0],10000),rDec(ws[1],10000),rDec(ws[2],10000),
+       rDec(col[0],1000),rDec(col[1],1000),rDec(col[2],1000),
+       rDec(s.reliability,1000),rDec(s.bg,10000),rDec(s.ha,10000),rDec(s.crowd,1000),
+       s.sel===undefined?1:rDec(s.sel,1000),
+       rDec(rc[0],1000),rDec(rc[1],1000),rDec(rc[2],1000),
+       rDec(rep?rep.cliffRaw:0,1000),rDec(rep?rep.colorRiskRaw:0,1000),
+       rDec(rep?rep.dHueRimEng:0,10),rDec(rep?rep.dLumColor:0,1000),rDec(rep?rep.satRunaway:0,1000)
+     ];
+   }
+   return out;
+ }
+ function deserializeStars(rows){
+   if(rows&&!Array.isArray(rows)&&rows.fmt==='b3')return unpackStarsBinary(rows);
+   if(!Array.isArray(rows))return null;
+   const out=new Array(rows.length);
+   for(let i=0;i<rows.length;i++){
+     const t=rows[i];
+     if(!Array.isArray(t)||t.length<22)return null;
+     for(let k=0;k<22;k++)if(typeof t[k]!=='number'||!Number.isFinite(t[k]))return null;
+     const repair=t.length>=30?{
+       rimColor:[t[22],t[23],t[24]],
+       cliffRaw:t[25],colorRiskRaw:t[26],dHueRimEng:t[27],dLumColor:t[28],satRunaway:t[29]
+     }:{rimColor:[t[14],t[15],t[16]],cliffRaw:0,colorRiskRaw:0,dHueRimEng:0,dLumColor:0,satRunaway:0};
+     out[i]={
+       x:t[0],y:t[1],r:t[2],p:t[3],score:t[4],
+       flux:t[5],ecc:t[6],snr:t[7],fwhm:t[8],floor:t[9],
+       ext:t[10],wingSamples:[t[11],t[12],t[13]],
+       color:[t[14],t[15],t[16]],
+       reliability:t[17],bg:t[18],ha:t[19],bgGrad:0,crowd:t[20],sel:t[21],
+       repair
+     };
+   }
+   return out;
+ }
+ // Exact per-tile boost-mask FNV-1a digest (quantized to 8-bit so 1-LSB save jitter never misfires, while catching ANY single brushed star!).
+ // Returns null if the tile has no active mask pixels (>0.4%), or "<8hex>:<edgeBits>" where edgeBits marks non-zero pixels within pad(128px) of L/R/T/B borders.
+ function maskTileDigest(buf,w,h,maxVal=65535,margin=pad){
+   if(!buf||!w||!h||buf.length<w*h)return null;
+   const is16=maxVal>255,thr=is16?262:1;
+   let hash=0x811c9dc5,active=0,edge=0;
+   const rx=w-margin,by=h-margin;
+   for(let y=0,i=0;y<h;y++){
+     const topEdge=y<margin,botEdge=y>=by;
+     for(let x=0;x<w;x++,i++){
+       const raw=buf[i];
+       if(raw<=thr)continue;
+       active++;
+       const q=is16?(raw>>>8):raw;
+       hash^=(i&255);hash=Math.imul(hash,0x01000193)>>>0;
+       hash^=((i>>>8)&255);hash=Math.imul(hash,0x01000193)>>>0;
+       hash^=((i>>>16)&255);hash=Math.imul(hash,0x01000193)>>>0;
+       hash^=q;hash=Math.imul(hash,0x01000193)>>>0;
+       if(x<margin)edge|=1;
+       if(x>=rx)edge|=2;
+       if(topEdge)edge|=4;
+       if(botEdge)edge|=8;
+     }
+   }
+   if(!active)return null;
+   hash^=(active&255);hash=Math.imul(hash,0x01000193)>>>0;
+   hash^=((active>>>8)&255);hash=Math.imul(hash,0x01000193)>>>0;
+   return hash.toString(16).padStart(8,'0')+':'+edge;
+ }
+ // Compare previous and current sparse tile-digest maps; expand any tile whose changed pixels touch within pad(128px)
+ // of a tile border into adjacent tiles so partial re-scans stay 100% mathematically identical to full scans.
+ function diffMaskTiles(prevMap,curMap,blocks,edge=1024){
+   const prev=prevMap||{},cur=curMap||{};
+   const byKey=new Map();
+   for(const b of blocks)byKey.set(b.x+','+b.y,b);
+   const dirty=new Set();
+   const parseEdge=s=>typeof s==='string'?Number(s.split(':')[1]||0):15;
+   const addBox=(x,y)=>{const k=x+','+y;if(byKey.has(k))dirty.add(k);};
+   for(const b of blocks){
+     const k=b.x+','+b.y;
+     const p=prev[k]||null,c=cur[k]||null;
+     if(p===c)continue;
+     dirty.add(k);
+     const e=(p?parseEdge(p):0)|(c?parseEdge(c):0);
+     if(e&1)addBox(b.x-edge,b.y);
+     if(e&2)addBox(b.x+edge,b.y);
+     if(e&4)addBox(b.x,b.y-edge);
+     if(e&8)addBox(b.x,b.y+edge);
+     if((e&1)&&(e&4))addBox(b.x-edge,b.y-edge);
+     if((e&2)&&(e&4))addBox(b.x+edge,b.y-edge);
+     if((e&1)&&(e&8))addBox(b.x-edge,b.y+edge);
+     if((e&2)&&(e&8))addBox(b.x+edge,b.y+edge);
+   }
+   const changedBoxes=[];
+   for(const k of dirty)changedBoxes.push(byKey.get(k));
+   return {identical:dirty.size===0,changedBoxes,changedKeys:dirty};
+ }
+ // scan() also uses continuous minP and scoreMax gates. Even a small local
+ // luminance change can introduce a star that a cached list cannot recover.
+ function bgGridDigest(field){
+   if(!field||!field.finalized||!field.lum||!field.gw||!field.gh)return null;
+   const a=field.lum,words=new Uint32Array(a.buffer,a.byteOffset,a.length);
+   let hash=0x811c9dc5;
+   for(let i=0;i<words.length;i++)hash=Math.imul(hash^words[i],0x01000193);
+   return [field.gw,field.gh,hash>>>0];
+ }
+ function bgDriftCheck(prev,cur){
+   const ok=Array.isArray(prev)&&Array.isArray(cur)&&prev.length===3&&cur.length===3&&prev.every((x,i)=>Number.isFinite(x)&&x===cur[i]);
+   return {ok,reason:ok?'ok':'shift'};
+ }
+ // Position-sensitive patch digest: [meanR, meanG, meanB, q50, q95, cx, cy, qTL, qTR, qBL, qBR].
+ // Catches 1px layer moves, flips, rotations, equal-size crops, and subtle Curve/mask edits.
+ function probeDigest(rgb,w,h){
+   if(!rgb||!w||!h||rgb.length<w*h*3)return null;
+   const n=w*h,ys=new Float32Array(n);
+   let sr=0,sg=0,sb=0,sy=0,sx=0,syy=0;
+   const qSum=[0,0,0,0],qCnt=[0,0,0,0];
+   const hx=w*.5,hy=h*.5;
+   for(let y=0,i=0,j=0;y<h;y++){
+     const qb=y<hy?0:2;
+     for(let x=0;x<w;x++,i++,j+=3){
+       const r=rgb[j]/65535,g=rgb[j+1]/65535,b=rgb[j+2]/65535;
+       const lum=.24*r+.52*g+.24*b;
+       sr+=r;sg+=g;sb+=b;ys[i]=lum;
+       sy+=lum;sx+=(x+.5)*lum;syy+=(y+.5)*lum;
+       const qi=qb+(x<hx?0:1);
+       qSum[qi]+=lum;qCnt[qi]++;
+     }
+   }
+   ys.sort();
+   const q=f=>ys[Math.min(n-1,Math.floor(n*f))];
+   const cx=sy>1e-5?sx/(sy*w):.5;
+   const cy=sy>1e-5?syy/(sy*h):.5;
+   return [
+     rDec(sr/n,10000),rDec(sg/n,10000),rDec(sb/n,10000),rDec(q(.50),10000),rDec(q(.95),10000),
+     rDec(cx,10000),rDec(cy,10000),
+     rDec(qCnt[0]?qSum[0]/qCnt[0]:0,10000),rDec(qCnt[1]?qSum[1]/qCnt[1]:0,10000),
+     rDec(qCnt[2]?qSum[2]/qCnt[2]:0,10000),rDec(qCnt[3]?qSum[3]/qCnt[3]:0,10000)
+   ];
+ }
+ function probesMatch(expected,actual,tol=.004){
+   if(!Array.isArray(expected)||!Array.isArray(actual)||!expected.length||expected.length!==actual.length)return false;
+   for(let i=0;i<expected.length;i++){
+     const e=expected[i],a=actual[i];
+     if(!e||!a||!Array.isArray(e.d)||!Array.isArray(a.d)||e.d.length!==11||a.d.length!==11)return false;
+     if(e.x!==a.x||e.y!==a.y||e.w!==a.w||e.h!==a.h)return false;
+     for(let k=0;k<11;k++){
+       const limit=(k===5||k===6)?Math.max(tol,.008):tol;
+       if(Math.abs(e.d[k]-a.d[k])>limit)return false;
+     }
+   }
+   return true;
+ }
+ // Full-frame 8x8 spatial thumbnail digest (for RGB star stack or 1-channel boost mask).
+ // Catches local brush strokes, clone/heal edits, crops, flips, or curve changes ANYWHERE on the canvas.
+ function thumbDigest(buf,w,h,ch=3,maxVal=65535,grid=8){
+   if(!buf||!w||!h||buf.length<w*h*ch)return null;
+   const cells=grid*grid;
+   const sum=new Float64Array(cells),cnt=new Uint32Array(cells),mx=new Float64Array(cells);
+   let sr=0,sg=0,sb=0;
+   const inv=1/Math.max(1,maxVal);
+   for(let y=0;y<h;y++){
+     const gy=Math.min(grid-1,Math.floor(y*grid/h))*grid;
+     for(let x=0;x<w;x++){
+       const gx=Math.min(grid-1,Math.floor(x*grid/w));
+       const ci=gy+gx;
+       let lum;
+       if(ch>=3){
+         const j=(y*w+x)*ch;
+         const r=buf[j]*inv,g=buf[j+1]*inv,b=buf[j+2]*inv;
+         sr+=r;sg+=g;sb+=b;
+         lum=.24*r+.52*g+.24*b;
+       }else{
+         lum=buf[y*w+x]*inv;
+         sr+=lum;
+       }
+       sum[ci]+=lum;cnt[ci]++;
+       if(lum>mx[ci])mx[ci]=lum;
+     }
+   }
+   const n=w*h;
+   const out=ch>=3?[rDec(sr/n,10000),rDec(sg/n,10000),rDec(sb/n,10000)]:[rDec(sr/n,10000)];
+   for(let i=0;i<cells;i++)out.push(rDec(cnt[i]?sum[i]/cnt[i]:0,10000));
+   for(let i=0;i<cells;i++)out.push(rDec(mx[i],10000));
+   return out;
+ }
+ function thumbsMatch(a,b,meanTol=.0035,peakTol=.015){
+   if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length||a.length<10)return false;
+   const header=Number.isInteger(Math.sqrt((a.length-1)/2))?1:3;
+   const cells=(a.length-header)/2;
+   for(let i=0;i<header+cells;i++)if(Math.abs(a[i]-b[i])>meanTol)return false;
+   for(let i=header+cells;i<a.length;i++)if(Math.abs(a[i]-b[i])>peakTol)return false;
+   return true;
+ }
+ function catalogProbeBoxes(stars,w,h){
+   const sz=Math.min(32,Math.max(1,w),Math.max(1,h));
+   const out=[],seen=new Set(),quads=new Set();
+   const push=(cx,cy)=>{
+     const x=Math.max(0,Math.min(w-sz,Math.round(cx-sz/2)));
+     const y=Math.max(0,Math.min(h-sz,Math.round(cy-sz/2)));
+     const k=x+','+y;
+     if(!seen.has(k)){seen.add(k);out.push({x,y,w:sz,h:sz});quads.add((cx>=w*.5?1:0)+(cy>=h*.5?2:0));return true;}
+     return false;
+   };
+   if(Array.isArray(stars)&&stars.length){
+     const top=stars.slice().sort((a,b)=>(b.score||0)-(a.score||0)||a.y-b.y||a.x-b.x);
+     for(const s of top){
+       push(s.x,s.y);
+       if(out.length>=3)break;
+     }
+     for(const s of top){
+       if(out.length>=5)break;
+       const q=(s.x>=w*.5?1:0)+(s.y>=h*.5?2:0);
+       if(!quads.has(q))push(s.x,s.y);
+     }
+   }
+   for(const [fx,fy] of [[.18,.18],[.82,.82],[.82,.18],[.18,.82]]){
+     if(out.length>=5)break;
+     push(w*fx,h*fy);
+   }
+   return out;
+ }
+ function xmlEscape(s){
+   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
+ }
+ function xmlUnescape(s){
+   return String(s).replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,'&');
+ }
+ function findCatalogPrefix(xmp){
+   if(typeof xmp!=='string')return 'starsoft';
+   const m=xmp.match(/xmlns:([A-Za-z0-9_.-]+)="https:\/\/github\.com\/X2Ming\/StarSoft\/ns\/catalog\/1\.0\/"/);
+   return m?m[1]:'starsoft';
+ }
+ function extractCatalogJson(xmp){
+   if(typeof xmp!=='string'||!xmp)return null;
+   const pref=findCatalogPrefix(xmp).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+   let m=xmp.match(new RegExp('<'+pref+':Catalog\\b[^>]*>([\\s\\S]*?)<\\/'+pref+':Catalog>'));
+   if(!m)m=xmp.match(new RegExp('\\b'+pref+':Catalog="([^"]*)"'));
+   if(!m)return null;
+   try{return JSON.parse(xmlUnescape(m[1]));}catch(_){return null;}
+ }
+ // Surgically replaces ONLY the StarSoft Catalog property while preserving 100% of existing EXIF / CameraRaw / xmpMM / IPTC metadata,
+ // even after Photoshop merges all namespaces into a single <rdf:Description> on save.
+ function buildCatalogXml(existingXmp,catalogObj){
+   const json=JSON.stringify(catalogObj);
+   if(json.length>CATALOG_MAX_BYTES)return null;
+   const esc=xmlEscape(json);
+   const block='<rdf:Description rdf:about="" xmlns:starsoft="'+CATALOG_NS+'"><starsoft:Catalog>'+esc+'</starsoft:Catalog></rdf:Description>';
+   if(typeof existingXmp==='string'&&existingXmp.includes('</rdf:RDF>')){
+     const pref=findCatalogPrefix(existingXmp).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+     let cleaned=existingXmp
+       .replace(new RegExp('\\s*<'+pref+':Catalog\\b[^>]*>[\\s\\S]*?<\\/'+pref+':Catalog>','g'),'')
+       .replace(new RegExp('\\s+'+pref+':Catalog="[^"]*"','g'),'');
+     // Remove any now-empty StarSoft-only rdf:Description wrapper left from an earlier write (never touch merged blocks with other xmlns!).
+     cleaned=cleaned.replace(/<rdf:Description\s+rdf:about=""\s+xmlns:starsoft="https:\/\/github\.com\/X2Ming\/StarSoft\/ns\/catalog\/1\.0\/"\s*>\s*<\/rdf:Description>\s*/g,'');
+     const idx=cleaned.lastIndexOf('</rdf:RDF>');
+     if(idx>=0)return cleaned.slice(0,idx)+block+'\n'+cleaned.slice(idx);
+   }
+   return '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/">\n<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'+block+'\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end="w"?>';
+ }
+
  function *tiles(w,h,edge=1024){
    for(let y=0;y<h;y+=edge)for(let x=0;x<w;x+=edge)yield {x,y,w:Math.min(edge,w-x),h:Math.min(edge,h-y)}
  }
@@ -1416,11 +2364,17 @@ const StarSoft = (()=>{
    return {x,y,w:Math.min(w,box.x+box.w+pad)-x,h:Math.min(h,box.y+box.h+pad)-y}
  }
  return {
-   protectRGB,boostPixels,corePad,HALO_CUT,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
+   measureReferences,prepareField,naturalCurves,shrinkPreview,protectionTile,referenceRows,matchReferences,
+   protectRGB,boostPixels,corePad,HALO_CUT,FILTER_GRADES,PRESETS,haFactor,createBgField,accumulateBgField,finalizeBgField,attachBgField,sampleGrid,
    levelsWeight,buildMaskGrid,renderMaskTile,differenceTile,
    resolvePreset,suggestPreset,starComp,scan,choose,followThreshold,fitWing,
    evalBgBounds,measureStarBgResidual,evaluateStarRepair,floorProbeBoxes,analyzeStarFloor,paint,tiles,bounds,
-    BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost
+   BLEND_KEYS,blendPx,prepareBoost,renderBoostMaskF,renderBoostMaskTile,compositeBoost,
+   CATALOG_VERSION,CATALOG_MAX_STARS,CATALOG_MAX_SLOTS,CATALOG_MAX_BYTES,
+   catalogHash,packStarsBinary,unpackStarsBinary,serializeStars,deserializeStars,
+   maskTileDigest,diffMaskTiles,bgGridDigest,bgDriftCheck,
+   probeDigest,probesMatch,thumbDigest,thumbsMatch,catalogProbeBoxes,
+   extractCatalogJson,buildCatalogXml
  };
 })();
 module.exports=StarSoft;
